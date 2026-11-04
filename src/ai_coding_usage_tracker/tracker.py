@@ -10,7 +10,7 @@ from . import paths, store
 from .discovery import DiscoveredPlan, discover_plans
 from .models import PlanStatus, QuotaWindow, SubscriptionInfo, has_usable_quota
 from .parsing import age_text, parse_iso
-from .providers import claude, claude_limits, claude_profile, codex, minimax, zai
+from .providers import claude, claude_limits, claude_profile, codex, minimax, qoder, zai
 
 DEFAULT_CACHE_TTL = 300.0
 # Note fragments that describe the rate-limit capture. Rows cached before the
@@ -38,6 +38,10 @@ def collect_statuses(
     results: list[PlanStatus | None] = [None] * len(plans)
     if not refresh:
         for index, plan in enumerate(plans):
+            if plan.plan_id in qoder.PLAN_IDS:
+                # Read from local logs in milliseconds; a cached row could only
+                # hide a newer snapshot, as it once did for the Claude capture.
+                continue
             hit = store.cached_status(home, plan.plan_id, max_cache_age)
             if hit is None:
                 continue
@@ -109,6 +113,8 @@ def _status_from_payload(payload: dict) -> PlanStatus | None:
                 kind=quota.get("kind") or "",
                 remaining_percent=quota.get("remaining_percent"),
                 resets_at=parse_iso(quota.get("resets_at")),
+                used=quota.get("used"),
+                total=quota.get("total"),
             )
             for quota in payload.get("quotas") or []
             if isinstance(quota, dict)
@@ -238,7 +244,45 @@ def _status_for_plan(plan: DiscoveredPlan, home: Path) -> PlanStatus:
             quotas=quotas,
             note=note,
         )
+    if plan.plan_id in qoder.PLAN_IDS:
+        return _qoder_status(plan, home, configured)
     raise ValueError(f"unknown plan: {plan.plan_id}")
+
+
+def _qoder_status(plan: DiscoveredPlan, home: Path, configured: bool) -> PlanStatus:
+    """Credit balances from the newest quota response in the CLI's run logs."""
+    snapshot = qoder.latest_snapshot(home, plan.plan_id)
+    if snapshot is None:
+        return PlanStatus(
+            plan_id=plan.plan_id,
+            provider=plan.provider,
+            name=plan.name,
+            region=plan.region,
+            auth_kind=plan.auth_kind,
+            configured=configured,
+            active=None,
+            note="no credit snapshot in the qodercli logs yet; run /usage in qodercli",
+        )
+    quota = qoder.parse_quota_usage(snapshot.payload)
+    note = "; ".join(
+        part
+        for part in (quota.note, qoder.stale_note(home, plan.plan_id, snapshot.captured_at))
+        if part
+    )
+    return PlanStatus(
+        plan_id=plan.plan_id,
+        provider=plan.provider,
+        name=plan.name,
+        region=plan.region,
+        auth_kind=plan.auth_kind,
+        configured=configured,
+        active=quota.active,
+        subscription=quota.subscription,
+        quotas=quota.quotas,
+        note=note or None,
+        quotas_captured_at=snapshot.captured_at,
+        quotas_source=qoder.SOURCE,
+    )
 
 
 def _claude_subscription_note(

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import config, paths
 from .discovery import DiscoveredPlan, discover_plans
+from .providers import qoder
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,8 @@ def _file_entries(home: Path) -> list[ScanEntry]:
         ("Codex credentials", paths.codex_dir(home) / "auth.json"),
         ("Codex config", paths.codex_dir(home) / "config.toml"),
         ("OpenCode auth", paths.opencode_auth_file(home)),
+        ("Qoder CLI login state (Intl)", qoder.status_file(home, "qoder-intl")),
+        ("Qoder CLI login state (CN)", qoder.status_file(home, "qoder-cn")),
         ("plantrack config", config.config_file(home)),
     ]
     entries: list[ScanEntry] = []
@@ -66,6 +69,8 @@ def _log_entries(home: Path) -> list[ScanEntry]:
         ("Codex archived sessions", paths.codex_dir(home) / "archived_sessions", "*.jsonl"),
         ("OpenCode messages", paths.opencode_data_dir(home) / "storage" / "message", "*.json"),
         ("OpenCode parts", paths.opencode_data_dir(home) / "storage" / "part", "*.json"),
+        ("Qoder CLI run logs (Intl)", qoder.runs_dir(home, "qoder-intl"), "qodercli.log"),
+        ("Qoder CLI run logs (CN)", qoder.runs_dir(home, "qoder-cn"), "qodercli.log"),
     ]
     entries: list[ScanEntry] = []
     for label, directory, pattern in stores:

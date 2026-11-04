@@ -1,8 +1,8 @@
 # AI Coding Usage Tracker (`plantrack`)
 
 A CLI that tracks quotas, usage and subscription state for your AI coding plan
-subscriptions — MiniMax (CN / International), GLM Coding Plan (Z.ai), Claude Code
-and ChatGPT Codex — in one table.
+subscriptions — MiniMax (CN / International), GLM Coding Plan (Z.ai), Claude Code,
+ChatGPT Codex and Qoder CLI credits (Intl / CN) — in one table.
 
 ```
 $ plantrack status
@@ -131,7 +131,9 @@ uv run plantrack usage --plan glm-intl      # one plan only
 uv run plantrack usage --plan chatgpt-codex --days 7
 ```
 
-Plan ids: `minimax-cn`, `minimax-intl`, `glm-intl`, `claude-code`, `chatgpt-codex`.
+Plan ids: `minimax-cn`, `minimax-intl`, `glm-intl`, `claude-code`, `chatgpt-codex`,
+`qoder-intl`, `qoder-cn` (Qoder plans report credits in `status` only; they have
+no token usage rows).
 
 For an authenticated ChatGPT Codex plan, usage first comes from account-wide
 daily buckets returned by the local Codex App Server. Those buckets are a
@@ -180,9 +182,10 @@ in the tool's config files and stores it in plantrack's config with the same
 re-run never overwrites one — it reports the plan as already tracked. If the
 tool config later rotates the key, refresh with `plan remove PLAN_ID` followed
 by `plan add PLAN_ID --from-scan`, or store the new key with `--api-key`. OAuth
-plans (`claude-code`, `chatgpt-codex`) have no key to store, so `--from-scan`
-on them only enables the plan and confirms tracking comes from their
-credential file. A plan whose credentials discovery cannot see exits with an
+plans (`claude-code`, `chatgpt-codex`) and the Qoder plans (`qoder-intl`,
+`qoder-cn`) have no key to store, so `--from-scan` on them only enables the
+plan and confirms tracking comes from their credential or login-state file;
+`--api-key` is refused for the Qoder plans. A plan whose credentials discovery cannot see exits with an
 error listing what IS discoverable.
 
 ### `scan` — inspect what plantrack can see on this PC
@@ -300,6 +303,25 @@ project root, move it to `~/.local/ptk/session-key`.
 | GLM (Z.ai) | opencode `auth.json`, `~/.claude/settings-glm.json` | Live API (`/api/monitor/usage/quota/limit`) |
 | Claude Code | `~/.claude/.credentials.json` (OAuth) | Statusline capture + optional session-key refresh; subscription from `/api/oauth/profile` |
 | ChatGPT Codex | `~/.codex/auth.json` (ChatGPT login) | Local Codex App Server (`account/rateLimits/read`, `account/usage/read`) with local session fallback |
+| Qoder CLI (Intl / CN) | `~/.qoder/.qoder-app-status.json` / `~/.qoder-cn/.qoder-app-status.json` (login state only) | Last `/api/v2/quota/usage` response logged in `~/.qoder*/logs/runs/*/qodercli.log` |
+
+### Qoder CLI credits
+
+Qoder does not reset on a 5h or weekly schedule; it spends credits from pools
+(plan, add-on, org package, dedicated packages). They appear in a **Credits
+used** column, which `status` adds only when a Qoder plan is tracked, e.g.
+`add-on 91% used (2100/2300)` — the same numbers `qodercli` shows under
+`/usage`. Free accounts have a 0/0 plan pool, so only the add-on pool shows.
+
+The numbers come from the CLI's own run logs, not from the network:
+qodercli up to 1.1.82 logs every quota response it receives (at startup and on
+`/usage`), and plantrack reads the newest one. The bearer token under
+`~/.qoder*/.auth/` is never read. The Note column says how old the snapshot
+is (`credits as of 28m ago (qodercli log)`). qodercli 1.1.83 stopped logging
+the response body, so once the CLI is on 1.1.83 or later the balance stops
+refreshing; after 6 hours the Note says so explicitly. Only the last 64 MB of
+the 40 most recently written run logs are examined, so a status check stays
+fast on machines with gigabytes of Qoder logs.
 
 ### What the Subscription column means
 

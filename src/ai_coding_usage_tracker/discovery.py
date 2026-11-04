@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from . import paths
 from .config import disabled_plans, manual_keys
 from .parsing import read_json_dict
+from .providers import qoder
 
 
 @dataclass
@@ -33,6 +34,8 @@ PLAN_LABELS: dict[str, str] = {
     "glm-intl": "GLM Coding Plan (Z.ai Intl)",
     "claude-code": "Claude Code (Anthropic)",
     "chatgpt-codex": "ChatGPT Codex (OpenAI)",
+    "qoder-intl": "Qoder CLI (Intl)",
+    "qoder-cn": "Qoder CLI (CN)",
 }
 
 PLAN_ORDER: list[str] = list(PLAN_LABELS)
@@ -43,7 +46,13 @@ PROVIDER_NAMES: dict[str, str] = {
     "glm-intl": "Z.ai",
     "claude-code": "Anthropic",
     "chatgpt-codex": "OpenAI",
+    "qoder-intl": "Qoder",
+    "qoder-cn": "Qoder",
 }
+
+# Plans tracked from a tool's own login state: there is no API key to store,
+# so a manually added key is never attached to them.
+KEYLESS_PLANS: frozenset[str] = frozenset(qoder.PLAN_IDS)
 
 OPENCODE_PROVIDER_TO_PLAN: dict[str, str] = {
     "zai-coding-plan": "glm-intl",
@@ -207,6 +216,20 @@ def _find_claude_settings_key(
     plan.key_sources.append(f"~/.claude/{filename}")
 
 
+def _find_qoder_login(home: Path, plan: DiscoveredPlan) -> None:
+    """Mark a Qoder plan as present when its CLI is signed in or has run logs.
+
+    Only the non-secret login state file and the run log directory are looked
+    at; the encrypted credential under `.auth/` is never read.
+    """
+    folder = qoder.PLAN_DIRS[plan.plan_id]
+    state = read_json_dict(qoder.status_file(home, plan.plan_id))
+    if state and state.get("logged_in") is True:
+        plan.key_sources.append(f"~/{folder}/.qoder-app-status.json")
+    elif qoder.runs_dir(home, plan.plan_id).is_dir():
+        plan.key_sources.append(f"~/{folder}/logs/runs")
+
+
 def discover_plans(
     home: Path | None = None, *, include_disabled: bool = False
 ) -> list[DiscoveredPlan]:
@@ -232,7 +255,7 @@ def discover_plans(
     # Manually added keys win over anything discovered on disk: the user
     # registered them explicitly via `plantrack plan add`.
     for plan_id, entry in manual_keys(home).items():
-        if plan_id not in PLAN_LABELS or not isinstance(entry, dict):
+        if plan_id not in PLAN_LABELS or plan_id in KEYLESS_PLANS or not isinstance(entry, dict):
             continue
         key = entry.get("api_key")
         if not isinstance(key, str) or not key:
@@ -287,6 +310,9 @@ def discover_plans(
     codex_auth = read_json_dict(paths.codex_dir(home) / "auth.json")
     if codex_auth and codex_auth.get("auth_mode") == "chatgpt":
         codex_plan.key_sources.append("~/.codex/auth.json")
+
+    for plan_id in qoder.PLAN_IDS:
+        _find_qoder_login(home, ensure(plan_id, "oauth"))
 
     disabled = disabled_plans(home)
     return [

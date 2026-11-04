@@ -8,11 +8,25 @@ from datetime import date, datetime
 
 @dataclass(frozen=True)
 class QuotaWindow:
-    """Remaining quota for one limiting window, e.g. a 5-hour or weekly window."""
+    """Remaining quota for one limiting window, e.g. a 5-hour or weekly window.
+
+    Credit pools (kind `credits:<pool>`) never reset on a schedule; they carry
+    absolute `used` / `total` amounts as well, since a percentage alone hides
+    how many credits are left.
+    """
 
     kind: str
     remaining_percent: float | None
     resets_at: datetime | None
+    used: float | None = None
+    total: float | None = None
+
+
+CREDITS_PREFIX = "credits:"
+
+
+def is_credit_window(quota: QuotaWindow) -> bool:
+    return quota.kind.startswith(CREDITS_PREFIX)
 
 
 def has_usable_quota(quotas: list[QuotaWindow]) -> bool:

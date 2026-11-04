@@ -194,6 +194,8 @@ def record_status(home: Path | None, statuses: list[PlanStatus]) -> None:
                         "kind": quota.kind,
                         "remaining_percent": quota.remaining_percent,
                         "resets_at": quota.resets_at.isoformat() if quota.resets_at else None,
+                        "used": quota.used,
+                        "total": quota.total,
                     }
                     for quota in status.quotas
                 ]
@@ -310,6 +312,8 @@ def status_history(home: Path | None, hours: int = 24, plan_id: str | None = Non
                 kind=quota.get("kind") or "",
                 remaining_percent=quota.get("remaining_percent"),
                 resets_at=parse_iso(quota.get("resets_at")),
+                used=quota.get("used"),
+                total=quota.get("total"),
             )
             for quota in quotas_raw
             if isinstance(quota, dict)

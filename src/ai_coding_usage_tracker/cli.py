@@ -17,13 +17,21 @@ from rich.table import Table
 
 from . import __version__, config, paths, store
 from .discovery import (
+    KEYLESS_PLANS,
     MINIMAX_DEFAULT_HOSTS,
     PLAN_LABELS,
     DiscoveredPlan,
     discover_plans,
     sanitize_minimax_host,
 )
-from .models import PlanStatus, UsageRecord, has_usable_quota
+from .models import (
+    CREDITS_PREFIX,
+    PlanStatus,
+    QuotaWindow,
+    UsageRecord,
+    has_usable_quota,
+    is_credit_window,
+)
 from .parsing import age_text
 from .providers import claude, claude_limits, claude_profile, codex
 from .scan import collect_scan
@@ -180,11 +188,15 @@ def _fmt_note(status: PlanStatus) -> str:
     captured = status.quotas_captured_at
     if captured is not None:
         age = age_text(datetime.now(tz=timezone.utc) - captured)
+        credits = any(is_credit_window(quota) for quota in status.quotas)
         if has_usable_quota(status.quotas):
             source = status.quotas_source or claude_limits.SOURCE_STATUSLINE
-            parts.append(f"rate limits as of {age} ago ({source})")
-        else:
+            what = "credits" if credits else "rate limits"
+            parts.append(f"{what} as of {age} ago ({source})")
+        elif status.plan_id == "claude-code":
             parts.append(f"stale capture ({age} ago); open a Claude Code session to refresh")
+        else:
+            parts.append(f"stale capture ({age} ago)")
     if status.note:
         parts.append(status.note)
     return escape("; ".join(parts))
@@ -216,6 +228,27 @@ def _quota_text(status: PlanStatus, kind: str, tz: timezone | ZoneInfo) -> str:
     return "-"
 
 
+def _fmt_amount(value: float | None) -> str:
+    if value is None:
+        return "?"
+    return f"{value:.0f}" if float(value).is_integer() else f"{value:.1f}"
+
+
+def _credits_text(quotas: list[QuotaWindow]) -> str:
+    """Render every credit pool, e.g. 'add-on 91% used (2100/2300)'."""
+    parts = [
+        f"{escape(quota.kind.removeprefix(CREDITS_PREFIX))} {_fmt_used(quota.remaining_percent)} "
+        f"({_fmt_amount(quota.used)}/{_fmt_amount(quota.total)})"
+        for quota in quotas
+        if is_credit_window(quota)
+    ]
+    return "; ".join(parts) or "-"
+
+
+def _has_credit_windows(quota_lists: list[list[QuotaWindow]]) -> bool:
+    return any(is_credit_window(quota) for quotas in quota_lists for quota in quotas)
+
+
 @app.command()
 def status(
     json_output: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
@@ -244,6 +277,9 @@ def status(
     table.add_column("Subscription")
     table.add_column("5h used")
     table.add_column("Weekly used")
+    show_credits = _has_credit_windows([item.quotas for item in statuses])
+    if show_credits:
+        table.add_column("Credits used")
     table.add_column("Note", overflow="fold")
     for item in statuses:
         if item.active is True:
@@ -259,6 +295,7 @@ def status(
             _fmt_subscription(item),
             _quota_text(item, "5h", tz),
             _quota_text(item, "weekly", tz),
+            *([_credits_text(item.quotas)] if show_credits else []),
             _fmt_note(item),
         )
     console.print(table)
@@ -528,6 +565,12 @@ def plan_add(
     if from_scan:
         _add_plan_from_scan(target_home, plan_id)
         return
+    if plan_id in KEYLESS_PLANS:
+        err_console.print(
+            f"[red]{PLAN_LABELS[plan_id]} has no API key; it is read from the CLI's own "
+            f"login and logs. Use `plantrack plan add {plan_id} --from-scan`.[/red]"
+        )
+        raise typer.Exit(code=2)
     if api_host is not None:
         if plan_id not in MINIMAX_DEFAULT_HOSTS:
             err_console.print(
@@ -727,6 +770,9 @@ def history_status(
     table.add_column("Subscription")
     table.add_column("5h used")
     table.add_column("Weekly used")
+    show_credits = _has_credit_windows([row["quotas"] for row in rows])
+    if show_credits:
+        table.add_column("Credits used")
     table.add_column("Note", overflow="fold")
     for row in rows:
         quotas = {q.kind: q for q in row["quotas"]}
@@ -743,6 +789,7 @@ def history_status(
             _fmt_sub_short(row["plan_type"], row["days_left"]),
             _fmt_used(quotas["5h"].remaining_percent) if "5h" in quotas else "-",
             _fmt_used(quotas["weekly"].remaining_percent) if "weekly" in quotas else "-",
+            *([_credits_text(row["quotas"])] if show_credits else []),
             escape(row["note"]) if row["note"] else "",
         )
     if not rows:

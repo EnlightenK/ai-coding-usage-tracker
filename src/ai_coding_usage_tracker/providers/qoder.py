@@ -17,12 +17,14 @@ says so instead of passing an old balance off as current.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .. import fileutil, paths
 from ..models import CREDITS_PREFIX, QuotaWindow, SubscriptionInfo
-from ..parsing import ms_to_datetime
+from ..parsing import ms_to_datetime, parse_iso, read_json_dict
 
 PLAN_DIRS: dict[str, str] = {"qoder-intl": ".qoder", "qoder-cn": ".qoder-cn"}
 PLAN_IDS: tuple[str, ...] = tuple(PLAN_DIRS)
@@ -83,17 +85,13 @@ def installed_version(home: Path, plan_id: str) -> tuple[int, ...] | None:
     """The installed CLI version from its version.txt, e.g. (1, 1, 83)."""
     path = qoder_dir(home, plan_id) / "bin" / _BIN_DIRS[plan_id] / "version.txt"
     try:
-        text = path.read_text(encoding="utf-8").strip()
+        return _parse_version(path.read_text(encoding="utf-8"))
     except OSError:
         return None
-    try:
-        return tuple(int(part) for part in text.split("."))
-    except ValueError:
-        return None
 
 
-def _last_line_with(path: Path, marker: bytes) -> bytes | None:
-    """Return the last line of `path` containing `marker`, reading backwards.
+def _marker_lines(path: Path, marker: bytes) -> Iterator[bytes]:
+    """Yield the lines of `path` containing `marker`, last line first.
 
     Only the final `_MAX_TAIL_BYTES` are examined, in `_CHUNK` steps, so a
     huge run log costs at most a bounded read rather than a full scan.
@@ -113,11 +111,19 @@ def _last_line_with(path: Path, marker: bytes) -> bytes | None:
                 carry = lines.pop(0) if pos > 0 else b""
                 for line in reversed(lines):
                     if marker in line:
-                        return line
+                        yield line
                 if len(carry) > _MAX_LINE:
                     carry = b""
     except OSError:
-        return None
+        return
+
+
+def _last_snapshot_in(path: Path) -> QoderSnapshot | None:
+    """The newest parseable quota response in one run log."""
+    for line in _marker_lines(path, QUOTA_MARKER):
+        snapshot = parse_log_line(line)
+        if snapshot is not None:
+            return snapshot
     return None
 
 
@@ -142,30 +148,101 @@ def parse_log_line(line: bytes) -> QoderSnapshot | None:
     return QoderSnapshot(captured_at=captured_at, payload=payload)
 
 
-def latest_snapshot(home: Path, plan_id: str) -> QoderSnapshot | None:
-    """Find the newest logged quota response across the CLI's run logs.
-
-    Run logs are visited newest-modified first. A log last written before the
-    best snapshot found so far cannot hold a newer one, which ends the search.
-    """
-    directory = runs_dir(home, plan_id)
-    if not directory.is_dir():
+def _parse_version(text: object) -> tuple[int, ...] | None:
+    if not isinstance(text, str):
         return None
+    try:
+        return tuple(int(part) for part in text.strip().split("."))
+    except ValueError:
+        return None
+
+
+def _run_version(run: Path) -> tuple[int, ...] | None:
+    """The CLI version a run was made with, from its manifest.
+
+    Only `cli_version` is read; the manifest also records the run's argv,
+    which can hold prompts, and is never stored or shown.
+    """
+    manifest = read_json_dict(run / "manifest.json")
+    return _parse_version(manifest.get("cli_version")) if manifest else None
+
+
+def cache_file(home: Path, plan_id: str) -> Path:
+    return paths.ptk_data_dir(home) / f"{plan_id}-credits.json"
+
+
+def _sanitized(payload: dict) -> dict:
+    """Keep only the fields the status row needs; ids and URLs are dropped."""
+    pool_keys = ("total", "used", "remaining", "available")
+
+    def pool(value: object) -> dict | None:
+        if not isinstance(value, dict):
+            return None
+        return {key: value[key] for key in pool_keys if key in value}
+
+    packages = payload.get("dedicatedResourcePackages")
+    kept: dict = {
+        "expiresAt": payload.get("expiresAt"),
+        "isQuotaExceeded": payload.get("isQuotaExceeded"),
+        "userQuota": pool(payload.get("userQuota")),
+        "addOnQuota": pool(payload.get("addOnQuota")),
+        "orgResourcePackage": pool(payload.get("orgResourcePackage")),
+    }
+    if isinstance(packages, list):
+        kept["dedicatedResourcePackages"] = [p for p in map(pool, packages) if p is not None]
+    return {key: value for key, value in kept.items() if value is not None}
+
+
+def _load_cached(home: Path, plan_id: str) -> QoderSnapshot | None:
+    data = read_json_dict(cache_file(home, plan_id))
+    if not data or not isinstance(data.get("payload"), dict):
+        return None
+    captured_at = parse_iso(data.get("captured_at"))
+    if captured_at is None:
+        return None
+    return QoderSnapshot(captured_at=captured_at, payload=data["payload"])
+
+
+def _store_cached(home: Path, plan_id: str, snapshot: QoderSnapshot) -> None:
+    content = json.dumps(
+        {"captured_at": snapshot.captured_at.isoformat(), "payload": _sanitized(snapshot.payload)}
+    )
+    fileutil.secure_write_text(cache_file(home, plan_id), content)
+
+
+def latest_snapshot(home: Path, plan_id: str) -> QoderSnapshot | None:
+    """Return the newest known quota response for a Qoder plan.
+
+    The last good snapshot is kept under ~/.local/ptk/, because run logs
+    rotate and a busy machine writes dozens of runs a day: once the CLI stops
+    logging bodies (1.1.83+), the run that held the last one soon falls out of
+    any bounded scan. Each call then only visits logs written after that
+    snapshot, newest first, skipping runs made by a CLI that logs no bodies.
+    A log last written before the best snapshot so far cannot hold a newer
+    one, which ends the search.
+    """
+    cached = _load_cached(home, plan_id)
+    best = cached
+    directory = runs_dir(home, plan_id)
     logs: list[tuple[float, Path]] = []
-    for path in directory.glob("*/qodercli.log"):
-        try:
-            logs.append((path.stat().st_mtime, path))
-        except OSError:
-            continue
+    if directory.is_dir():
+        for path in directory.glob("*/qodercli.log"):
+            try:
+                logs.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
     logs.sort(reverse=True)
-    best: QoderSnapshot | None = None
     for mtime, path in logs[:_MAX_RUN_FILES]:
         if best is not None and mtime < best.captured_at.timestamp():
             break
-        line = _last_line_with(path, QUOTA_MARKER)
-        snapshot = parse_log_line(line) if line else None
+        version = _run_version(path.parent)
+        if version is not None and version > LAST_LOGGING_VERSION:
+            continue
+        snapshot = _last_snapshot_in(path)
         if snapshot is not None and (best is None or snapshot.captured_at > best.captured_at):
             best = snapshot
+    if best is not None and best is not cached:
+        _store_cached(home, plan_id, best)
     return best
 
 
@@ -223,7 +300,9 @@ def parse_quota_usage(payload: dict, now: datetime | None = None) -> QoderQuota:
             quotas.append(window)
 
     plan_total = _number(plan_pool.get("total")) if isinstance(plan_pool, dict) else None
-    plan_type = "free" if not plan_total else "paid"
+    # Free accounts carry an empty plan pool; a paid tier's name is not in
+    # this response, so it is left unset rather than guessed.
+    plan_type = "free" if not plan_total else None
     expires_ms = payload.get("expiresAt")
     valid_until = None
     if isinstance(expires_ms, (int, float)) and 0 < expires_ms < NO_EXPIRY_MS:
@@ -245,12 +324,30 @@ def parse_quota_usage(payload: dict, now: datetime | None = None) -> QoderQuota:
     )
 
 
-def stale_note(home: Path, plan_id: str, captured_at: datetime) -> str | None:
-    """Explain an old snapshot: why it is old, and whether it can refresh."""
-    if datetime.now(tz=timezone.utc) - captured_at < STALE_AFTER:
-        return None
+def _no_longer_logs(home: Path, plan_id: str) -> str | None:
+    """The installed CLI version, when it is one that logs no quota bodies."""
     version = installed_version(home, plan_id)
-    if version is not None and version > LAST_LOGGING_VERSION:
-        shown = ".".join(str(part) for part in version)
-        return f"qodercli {shown} no longer logs credits, so this balance will not refresh"
-    return "run /usage in qodercli to refresh"
+    if version is None or version <= LAST_LOGGING_VERSION:
+        return None
+    return ".".join(str(part) for part in version)
+
+
+def stale_note(home: Path, plan_id: str, captured_at: datetime) -> str | None:
+    """Explain a snapshot that cannot, or did not lately, refresh."""
+    version = _no_longer_logs(home, plan_id)
+    if version is not None:
+        return f"qodercli {version} no longer logs credits; balance frozen at this snapshot"
+    if datetime.now(tz=timezone.utc) - captured_at >= STALE_AFTER:
+        return "run /usage in qodercli to refresh"
+    return None
+
+
+def missing_note(home: Path, plan_id: str) -> str:
+    """Explain why no snapshot exists at all."""
+    version = _no_longer_logs(home, plan_id)
+    if version is not None:
+        return (
+            f"no credit snapshot found, and qodercli {version} no longer logs credits "
+            "(1.1.82 and earlier do)"
+        )
+    return "no credit snapshot in the qodercli logs yet; run /usage in qodercli"

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import fileutil, paths
-from .models import PlanStatus, QuotaWindow, UsageRecord
+from .models import PlanStatus, QuotaWindow, UsageRecord, is_credit_window
 from .parsing import parse_iso
 from .providers import codex
 from .usage import COUNTER_FIELDS
@@ -247,7 +247,8 @@ def _snapshot_note(status: PlanStatus) -> str | None:
     numbers is worth recording; how old the capture was at write time is not,
     and is rendered live from `quotas_captured_at` instead.
     """
-    parts = [f"rate limits from {status.quotas_source}"] if status.quotas_source else []
+    what = "credits" if any(is_credit_window(q) for q in status.quotas) else "rate limits"
+    parts = [f"{what} from {status.quotas_source}"] if status.quotas_source else []
     if status.note:
         parts.append(status.note)
     return "; ".join(parts) or None

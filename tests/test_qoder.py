@@ -130,7 +130,7 @@ def test_parse_paid_plan_with_org_and_packages() -> None:
     assert (by_kind["credits:org"].used, by_kind["credits:org"].total) == (40, 100)
     assert by_kind["credits:package"].remaining_percent == 100.0
     assert quota.subscription is not None
-    assert quota.subscription.plan_type == "paid"
+    assert quota.subscription.plan_type is None
     assert quota.subscription.days_left == pytest.approx(10)
 
 
@@ -165,11 +165,25 @@ def test_last_line_found_across_small_chunks(
             "2026-11-04T19:00:00.000+08:00 INFO unrelated trailing line",
         ],
     )
-    line = qoder._last_line_with(path, qoder.QUOTA_MARKER)
-    assert line is not None
-    snapshot = qoder.parse_log_line(line)
+    snapshot = qoder._last_snapshot_in(path)
     assert snapshot is not None
     assert snapshot.captured_at == new
+
+
+def test_unparseable_last_line_falls_back_to_the_previous_one(tmp_path: Path) -> None:
+    moment = datetime(2026, 11, 4, 10, tzinfo=timezone.utc)
+    path = write_run(
+        tmp_path,
+        "qoder-cn",
+        "run-1",
+        [
+            log_line(moment, FREE_PAYLOAD),
+            "2026-11-04T19:00:00.000+08:00 INFO GET x/api/v2/quota/usage response: {cut",
+        ],
+    )
+    snapshot = qoder._last_snapshot_in(path)
+    assert snapshot is not None
+    assert snapshot.captured_at == moment
 
 
 def test_latest_snapshot_picks_newest_across_runs(tmp_path: Path) -> None:
@@ -211,6 +225,66 @@ def test_stale_note_depends_on_age_and_installed_version(tmp_path: Path) -> None
     version.write_text("1.1.83\n", encoding="utf-8")
     note = qoder.stale_note(tmp_path, "qoder-cn", old)
     assert note is not None and "1.1.83 no longer logs credits" in note
+    # A CLI that no longer logs bodies freezes the balance at once, not after 6h.
+    assert qoder.stale_note(tmp_path, "qoder-cn", fresh) == note
+    assert "1.1.83 no longer logs credits" in qoder.missing_note(tmp_path, "qoder-cn")
+
+
+def write_manifest(home: Path, plan_id: str, name: str, version: str) -> None:
+    write_json(
+        qoder.runs_dir(home, plan_id) / name / "manifest.json",
+        {"cli_version": version, "argv": ["qodercli", "secret prompt"]},
+    )
+
+
+def test_persisted_snapshot_survives_bodiless_runs_and_log_cleanup(tmp_path: Path) -> None:
+    """Once 1.1.83 runs pile up, the run holding the last body leaves any bounded
+    scan (and may be cleaned up); the persisted copy must keep the balance."""
+    now = datetime.now(tz=timezone.utc)
+    source = write_run(
+        tmp_path,
+        "qoder-intl",
+        "with-body",
+        [log_line(now - timedelta(hours=2), FREE_PAYLOAD)],
+        mtime=(now - timedelta(hours=2)).timestamp(),
+    )
+    assert qoder.latest_snapshot(tmp_path, "qoder-intl") is not None
+    cached = json.loads(qoder.cache_file(tmp_path, "qoder-intl").read_text(encoding="utf-8"))
+    # Only the numbers are kept: no account id, no URLs.
+    assert "userId" not in cached["payload"]
+    assert "upgradeUrl" not in cached["payload"]
+    assert cached["payload"]["addOnQuota"] == {"total": 2300, "used": 2100, "remaining": 200}
+
+    for index in range(qoder._MAX_RUN_FILES + 1):
+        name = f"bodiless-{index:02d}"
+        write_run(tmp_path, "qoder-intl", name, ["INFO [qoder-server-request] --> quota"])
+        write_manifest(tmp_path, "qoder-intl", name, "1.1.83")
+    source.unlink()
+    snapshot = qoder.latest_snapshot(tmp_path, "qoder-intl")
+    assert snapshot is not None
+    assert snapshot.payload["addOnQuota"]["used"] == 2100
+    assert qoder.parse_quota_usage(snapshot.payload).quotas[0].total == 2300
+
+
+def test_newer_log_replaces_the_persisted_snapshot(tmp_path: Path) -> None:
+    now = datetime.now(tz=timezone.utc)
+    older = {**FREE_PAYLOAD, "addOnQuota": {"total": 2300, "used": 100}}
+    write_run(tmp_path, "qoder-cn", "a", [log_line(now - timedelta(hours=1), older)])
+    assert qoder.latest_snapshot(tmp_path, "qoder-cn").payload["addOnQuota"]["used"] == 100
+    write_run(tmp_path, "qoder-cn", "b", [log_line(now, FREE_PAYLOAD)])
+    assert qoder.latest_snapshot(tmp_path, "qoder-cn").payload["addOnQuota"]["used"] == 2100
+    reloaded = qoder._load_cached(tmp_path, "qoder-cn")
+    assert reloaded is not None and reloaded.payload["addOnQuota"]["used"] == 2100
+
+
+def test_runs_from_a_cli_that_logs_no_bodies_are_skipped(tmp_path: Path) -> None:
+    """A 1.1.83+ run is never read, even if a line happens to look like a body."""
+    now = datetime.now(tz=timezone.utc)
+    write_run(tmp_path, "qoder-cn", "new-cli", [log_line(now, FREE_PAYLOAD)])
+    write_manifest(tmp_path, "qoder-cn", "new-cli", "1.1.83")
+    assert qoder.latest_snapshot(tmp_path, "qoder-cn") is None
+    write_manifest(tmp_path, "qoder-cn", "new-cli", "1.1.82")
+    assert qoder.latest_snapshot(tmp_path, "qoder-cn") is not None
 
 
 def test_discovery_uses_login_state_or_run_logs(tmp_path: Path) -> None:

@@ -224,6 +224,7 @@ All of plantrack's own records live in one data home, `~/.local/ptk/`
 | `~/.local/ptk/plantrack.db` | SQLite: usage history, status snapshots, status cache |
 | `~/.local/ptk/claude-rate-limits.json` | Claude 5h/7d windows from the statusline capture |
 | `~/.local/ptk/claude-profile.json` | Claude account profile cache (12h) |
+| `~/.local/ptk/qoder-{intl,cn}-credits.json` | Last Qoder CLI credit snapshot read from its run logs |
 | `~/.local/ptk/session-key` | claude.ai `sessionKeyV3` cookie (see `refresh-claude`) |
 | `~/.local/ptk/payloads/` | Raw provider dumps when `PLANTRACK_DEBUG_PAYLOAD=1` |
 
@@ -317,11 +318,20 @@ The numbers come from the CLI's own run logs, not from the network:
 qodercli up to 1.1.82 logs every quota response it receives (at startup and on
 `/usage`), and plantrack reads the newest one. The bearer token under
 `~/.qoder*/.auth/` is never read. The Note column says how old the snapshot
-is (`credits as of 28m ago (qodercli log)`). qodercli 1.1.83 stopped logging
-the response body, so once the CLI is on 1.1.83 or later the balance stops
-refreshing; after 6 hours the Note says so explicitly. Only the last 64 MB of
-the 40 most recently written run logs are examined, so a status check stays
-fast on machines with gigabytes of Qoder logs.
+is (`credits as of 28m ago (qodercli log)`).
+
+qodercli 1.1.83 stopped logging the response body. Once the installed CLI
+(`~/.qoder*/bin/*/version.txt`) is 1.1.83 or later, the balance stops
+refreshing and the Note says `balance frozen at this snapshot` straight away;
+on an older CLI, a snapshot over 6 hours old asks you to run `/usage`. The
+last good snapshot is kept in `~/.local/ptk/qoder-intl-credits.json` /
+`qoder-cn-credits.json` (owner-only, pool numbers and expiry only — no account
+id), so it survives log cleanup and the dozens of new runs a busy machine
+writes each day. Each check reads only run logs written after that snapshot,
+skips runs whose `manifest.json` records a CLI version that logs no bodies
+(only `cli_version` is read from it), and examines at most the last 64 MB of
+the 40 newest logs, so it stays fast on machines with gigabytes of Qoder
+logs.
 
 ### What the Subscription column means
 

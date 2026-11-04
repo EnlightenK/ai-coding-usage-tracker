@@ -261,7 +261,7 @@ def _qoder_status(plan: DiscoveredPlan, home: Path, configured: bool) -> PlanSta
             auth_kind=plan.auth_kind,
             configured=configured,
             active=None,
-            note="no credit snapshot in the qodercli logs yet; run /usage in qodercli",
+            note=qoder.missing_note(home, plan.plan_id),
         )
     quota = qoder.parse_quota_usage(snapshot.payload)
     note = "; ".join(

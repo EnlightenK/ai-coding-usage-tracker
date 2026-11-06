@@ -158,7 +158,7 @@ def test_status_row_explains_that_there_is_no_quota(
     row = next(s for s in payload if s.plan_id == "codebuddy")
     assert row.quotas == []
     assert row.active is None
-    assert row.note == "usage only; CodeBuddy reports no quota locally"
+    assert row.note == ("usage only; add plan-credits-auth in ~/.codebuddy for a credit balance")
 
     monkeypatch.setenv("PLANTRACK_HOME", str(home))
     result = runner.invoke(app, ["status"])
@@ -193,3 +193,99 @@ def test_from_scan_tracks_the_plan_without_storing_a_key(
     assert "CodeBuddy Code (Tencent)" in result.output
     assert "~/.codebuddy/projects" in result.output
     assert "codebuddy" not in config.manual_keys(home)
+
+
+# --- credit balance (opt-in, via the billing endpoint) ------------------------
+
+
+SUMMARY = {"code": 0, "data": {"cycleTotal": 2000, "cycleRemain": 1200, "other": "x"}}
+
+
+def write_auth(home: Path, line: str) -> None:
+    path = home / ".codebuddy" / "plan-credits-auth"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(line + "\n", encoding="utf-8")
+
+
+def test_parse_credits_reads_the_allowance_at_any_depth() -> None:
+    balance = codebuddy.parse_credits(SUMMARY)
+    assert balance is not None
+    assert (balance.used, balance.total, balance.remaining) == (800.0, 2000.0, 1200.0)
+
+
+def test_parse_credits_rejects_a_payload_without_the_keys() -> None:
+    """Summing every number in the response would invent a balance; we don't."""
+    assert codebuddy.parse_credits({"data": {"price": 3, "count": 7}}) is None
+
+
+def test_parse_credits_derives_used_or_total_when_one_is_missing() -> None:
+    used = codebuddy.parse_credits({"data": {"cycleTotal": 100, "cycleRemain": 40}})
+    total = codebuddy.parse_credits({"data": {"cycleUsed": 10, "cycleRemain": 30}})
+    assert used is not None and used.used == 60
+    assert total is not None and total.total == 40
+
+
+def test_auth_header_accepts_cookie_token_and_bare_cookie_line(home: Path) -> None:
+    write_auth(home, "Cookie: session=abc; uid=1")
+    assert codebuddy._auth_header(home) == {"Cookie": "session=abc; uid=1"}
+    write_auth(home, "Authorization: Bearer t0k")
+    assert codebuddy._auth_header(home) == {"Authorization": "Bearer t0k"}
+    write_auth(home, "session=abc; uid=1")
+    assert codebuddy._auth_header(home) == {"Cookie": "session=abc; uid=1"}
+    write_auth(home, "plain-token")
+    assert codebuddy._auth_header(home) == {"Authorization": "Bearer plain-token"}
+
+
+def test_balance_is_fetched_once_and_cached(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write_auth(home, "Cookie: session=abc")
+    posts: list[dict] = []
+
+    def fake_post(headers: dict, timeout: float) -> object:
+        posts.append(headers)
+        return SUMMARY
+
+    monkeypatch.setattr(codebuddy, "_post_summary", fake_post)
+    first = codebuddy.latest_credits(home)
+    second = codebuddy.latest_credits(home)
+    assert first is not None and second is not None
+    assert posts == [{"Cookie": "session=abc"}]
+    assert codebuddy.cache_file(home).exists()
+
+
+def test_no_auth_file_means_no_request(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        codebuddy, "_post_summary", lambda *a, **k: pytest.fail("must not call the API")
+    )
+    assert codebuddy.latest_credits(home) is None
+
+
+def test_a_failed_refresh_keeps_the_last_good_balance(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_auth(home, "Cookie: session=abc")
+    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: SUMMARY)
+    good = codebuddy.latest_credits(home)
+    assert good is not None
+
+    later = good.captured_at + codebuddy.CREDITS_TTL + timedelta(minutes=1)
+    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: None)
+    kept = codebuddy.latest_credits(home, now=later)
+    assert kept is not None
+    assert kept.used == good.used
+
+
+def test_status_shows_the_credit_window(
+    home: Path, monkeypatch: pytest.MonkeyPatch, wide_console: None
+) -> None:
+    write_transcript(home, [step("a", TODAY, usage={"input_tokens": 1, "output_tokens": 1})])
+    write_auth(home, "Cookie: session=abc")
+    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: SUMMARY)
+    monkeypatch.setenv("PLANTRACK_HOME", str(home))
+
+    row = next(s for s in collect_statuses(home) if s.plan_id == "codebuddy")
+    assert [(q.kind, q.used, q.total) for q in row.quotas] == [("credits:plan", 800.0, 2000.0)]
+    assert row.note is None
+
+    result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0
+    assert "plan 40% used (800/2000)" in result.output

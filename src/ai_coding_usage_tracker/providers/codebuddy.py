@@ -5,25 +5,42 @@ CodeBuddy Code writes one JSONL transcript per session under
 `usage` block plus the model that answered it, so `usage --plan codebuddy` can
 report tokens the same way the Claude transcripts do.
 
-There is no balance to read: the CLI never calls a quota, credit or billing
-endpoint, and neither the login state nor the transcripts hold a plan tier. A
-free account therefore shows up as usage-only in `status`, with an explanation
-in the Note column instead of a number nobody can verify.
+The CLI itself never reports a balance - no usage/credits/cost subcommand, no
+billing request, and neither the login state nor the transcripts hold a plan
+tier - so the credit figure is opt-in: it comes from the account's own billing
+endpoint, using a credential the user puts in `~/.codebuddy/plan-credits-auth`
+(one header line, either `Cookie: ...` or `Authorization: Bearer ...`).
+Without that file the plan is usage-only, and the Note column says so.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import paths
-from ..models import UsageRecord
-from ..parsing import ms_to_datetime, positive_int
+import requests
+
+from .. import fileutil, paths, payload_dump
+from ..models import CREDITS_PREFIX, QuotaWindow, UsageRecord
+from ..parsing import ms_to_datetime, parse_iso, positive_int, read_json_dict
 
 PLAN_ID = "codebuddy"
 SOURCE = "codebuddy"
+
+CREDITS_URL = "https://www.codebuddy.cn/billing/meter/get-user-resource-summary"
+AUTH_FILENAME = "plan-credits-auth"
+# A billing round trip on every redraw would be rude; the balance moves far
+# slower than that.
+CREDITS_TTL = timedelta(minutes=10)
+# Names the billing summary uses for the cycle's allowance. Only these exact
+# keys are trusted: summing every number in the payload, as the abandoned
+# shell script did, turns prices and counts into a fake balance.
+_TOTAL_KEYS = ("cycleTotal", "cycleTotalQuota", "totalQuota")
+_REMAIN_KEYS = ("cycleRemain", "cycleRemainQuota", "remainQuota")
+_USED_KEYS = ("cycleUsed", "usedQuota")
 
 # Only these records carry a model step; file-history, turn metrics and
 # session metadata do not, and parsing them would just cost time.
@@ -87,3 +104,179 @@ def _parse_transcript(file: Path, since: date | None, seen: set[str]) -> Iterato
                 )
     except OSError:
         return
+
+
+@dataclass(frozen=True)
+class CreditBalance:
+    """The cycle allowance behind the account's credit figure."""
+
+    captured_at: datetime
+    used: float
+    total: float
+
+    @property
+    def remaining(self) -> float:
+        return max(0.0, self.total - self.used)
+
+
+def auth_file(home: Path) -> Path:
+    return paths.codebuddy_dir(home) / AUTH_FILENAME
+
+
+def cache_file(home: Path) -> Path:
+    return paths.ptk_data_dir(home) / "codebuddy-credits.json"
+
+
+def _auth_header(home: Path) -> dict[str, str] | None:
+    """The one header line from the opt-in auth file, shaped for requests.
+
+    Accepted forms, in the order they are tried: a full `Cookie: ...` or
+    `Authorization: ...` line, a bare `a=b; c=d` cookie string, or a bare token
+    (sent as a bearer). Anything else is treated as unusable rather than sent
+    somewhere it would fail silently.
+    """
+    try:
+        with auth_file(home).open("r", encoding="utf-8") as fh:
+            line = fh.readline().strip()
+    except OSError:
+        return None
+    if not line:
+        return None
+    name, sep, value = line.partition(":")
+    if sep and name.strip().lower() in {"cookie", "authorization"} and value.strip():
+        return {name.strip(): value.strip()}
+    first = line.split("=", 1)[0]
+    if "=" in line and " " not in first:
+        return {"Cookie": line}
+    return {"Authorization": f"Bearer {line}"}
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value < 0:
+        return None
+    return float(value)
+
+
+def _find_number(payload: object, keys: tuple[str, ...]) -> float | None:
+    """The first usable number stored under one of `keys`, at any depth."""
+    if isinstance(payload, dict):
+        for key in keys:
+            found = _number(payload.get(key))
+            if found is not None:
+                return found
+        for value in payload.values():
+            found = _find_number(value, keys)
+            if found is not None:
+                return found
+    elif isinstance(payload, list):
+        for value in payload:
+            found = _find_number(value, keys)
+            if found is not None:
+                return found
+    return None
+
+
+def parse_credits(payload: object, now: datetime | None = None) -> CreditBalance | None:
+    """Read the cycle's used/total from a billing summary response.
+
+    Only the documented allowance keys are read, at any depth (the response
+    wraps them differently by account type). A payload without them is not a
+    balance, and is reported as unreadable instead of guessed at.
+    """
+    total = _find_number(payload, _TOTAL_KEYS)
+    remaining = _find_number(payload, _REMAIN_KEYS)
+    used = _find_number(payload, _USED_KEYS)
+    if used is None and total is not None and remaining is not None:
+        used = max(0.0, total - remaining)
+    if total is None and used is not None and remaining is not None:
+        total = used + remaining
+    if total is None or used is None or total <= 0:
+        return None
+    return CreditBalance(
+        captured_at=now or datetime.now(tz=timezone.utc), used=min(used, total), total=total
+    )
+
+
+def _post_summary(headers: dict[str, str], timeout: float) -> object | None:
+    """POST the billing summary; None for any network or JSON failure."""
+    try:
+        response = requests.post(
+            CREDITS_URL,
+            headers={"Accept": "application/json", "Content-Type": "application/json", **headers},
+            json={},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return response.json()
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def _load_cached(home: Path) -> CreditBalance | None:
+    data = read_json_dict(cache_file(home))
+    if not data:
+        return None
+    captured_at = parse_iso(data.get("captured_at"))
+    used = _number(data.get("used"))
+    total = _number(data.get("total"))
+    if captured_at is None or used is None or total is None or total <= 0:
+        return None
+    return CreditBalance(captured_at=captured_at, used=used, total=total)
+
+
+def _store_cached(home: Path, balance: CreditBalance) -> None:
+    content = json.dumps(
+        {
+            "captured_at": balance.captured_at.isoformat(),
+            "used": balance.used,
+            "total": balance.total,
+        }
+    )
+    fileutil.secure_write_text(cache_file(home), content)
+
+
+def latest_credits(
+    home: Path, *, now: datetime | None = None, timeout: float = 8.0
+) -> CreditBalance | None:
+    """The newest balance, asking the billing API when the cache has aged out.
+
+    A failed or unreadable refresh returns the last good balance rather than
+    nothing: the Note column shows how old it is, which is more useful than a
+    row that forgets what it knew a minute ago.
+    """
+    now = now or datetime.now(tz=timezone.utc)
+    cached = _load_cached(home)
+    headers = _auth_header(home)
+    if headers is None or (cached is not None and now - cached.captured_at < CREDITS_TTL):
+        return cached
+    payload = _post_summary(headers, timeout)
+    if payload is None:
+        return cached
+    payload_dump.dump("codebuddy-credits", payload, home)
+    balance = parse_credits(payload, now)
+    if balance is None:
+        return cached
+    _store_cached(home, balance)
+    return balance
+
+
+def quota_window(balance: CreditBalance) -> QuotaWindow:
+    remaining_percent = min(100.0, max(0.0, balance.remaining / balance.total * 100.0))
+    return QuotaWindow(
+        kind=f"{CREDITS_PREFIX}plan",
+        remaining_percent=remaining_percent,
+        resets_at=None,
+        used=balance.used,
+        total=balance.total,
+    )
+
+
+def credits_note(home: Path, balance: CreditBalance | None) -> str | None:
+    """Explain a missing credit figure, or say nothing when one is shown."""
+    if balance is not None:
+        return None
+    if _auth_header(home) is None:
+        return f"usage only; add {AUTH_FILENAME} in ~/.codebuddy for a credit balance"
+    return "usage only; the credit fetch failed or the response was unreadable"

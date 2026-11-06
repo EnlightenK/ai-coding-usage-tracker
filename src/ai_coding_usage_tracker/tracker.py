@@ -300,9 +300,10 @@ def _status_for_plan(plan: DiscoveredPlan, home: Path) -> PlanStatus:
             note=note,
         )
     if plan.plan_id == codebuddy.PLAN_ID:
-        # Nothing local reports a CodeBuddy allowance: the CLI never calls the
-        # billing API and the transcripts hold tokens, not credits. The row is
-        # here so the plan is visible, and it points at `usage` for numbers.
+        # The CLI reports no allowance, so a balance exists only when the user
+        # opted in with ~/.codebuddy/plan-credits-auth; without it the row is
+        # usage-only and says so.
+        balance = codebuddy.latest_credits(home)
         return PlanStatus(
             plan_id=plan.plan_id,
             provider=plan.provider,
@@ -311,7 +312,10 @@ def _status_for_plan(plan: DiscoveredPlan, home: Path) -> PlanStatus:
             auth_kind=plan.auth_kind,
             configured=configured,
             active=None,
-            note="usage only; CodeBuddy reports no quota locally",
+            quotas=[codebuddy.quota_window(balance)] if balance else [],
+            note=codebuddy.credits_note(home, balance),
+            quotas_captured_at=balance.captured_at if balance else None,
+            quotas_source=codebuddy.SOURCE if balance else None,
         )
     if plan.plan_id in qoder.PLAN_IDS:
         return _qoder_status(plan, home, configured)

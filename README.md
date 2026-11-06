@@ -315,7 +315,7 @@ project root, move it to `~/.local/ptk/session-key`.
 | GLM (Z.ai) | opencode `auth.json`, `~/.claude/settings-glm.json` | Live API (`/api/monitor/usage/quota/limit`) |
 | Claude Code | `~/.claude/.credentials.json` (OAuth) | Statusline capture + optional session-key refresh; subscription from `/api/oauth/profile` |
 | ChatGPT Codex | `~/.codex/auth.json` (ChatGPT login) | Local Codex App Server (`account/rateLimits/read`, `account/usage/read`) with local session fallback |
-| CodeBuddy Code | `~/.codebuddy/projects/**/*.jsonl` (transcripts only) | No quota source: the CLI never calls the billing API, so the row says usage-only |
+| CodeBuddy Code | `~/.codebuddy/projects/**/*.jsonl` (transcripts only) | Tokens from transcripts; credit balance only if `~/.codebuddy/plan-credits-auth` supplies a cookie/token for the billing API |
 | Qoder CLI (Intl / CN) | `~/.qoder/.qoder-app-status.json` / `~/.qoder-cn/.qoder-app-status.json` (login state only) | Last `/api/v2/quota/usage` response logged in `~/.qoder*/logs/runs/*/qodercli.log` |
 
 ### CodeBuddy Code usage
@@ -330,14 +330,33 @@ works with no key, no login file and no network:
 |---|---|---|---|---|---|---|
 | 2026-11-06 | CodeBuddy Code (Tencent) | deepseek-v4.1-flash | 16.8M | 96.3k | 16.5M | 149 |
 
-There is no balance to show. The CLI has no `usage` or `credits` subcommand,
-never calls `billing/meter/get-user-resource-summary`, and neither the login
-state nor the transcripts carry a plan tier — unlike qodercli, which at least
-used to log its quota response. The `status` row therefore exists for
-visibility (so the plan is listed and `plan disable codebuddy` works) and says
-`usage only; CodeBuddy reports no quota locally`. Reading the free-plan
-allowance would mean calling that billing endpoint with a browser cookie, so
-plantrack leaves it alone.
+The CLI itself has no `usage` or `credits` subcommand, never calls
+`billing/meter/get-user-resource-summary`, and neither the login state nor the
+transcripts carry a plan tier — unlike qodercli, which at least used to log its
+quota response. So the balance is opt-in: put one header line in
+`~/.codebuddy/plan-credits-auth` and `status` will fetch the cycle's allowance
+from that billing endpoint (POST, `{}` body) at most once every 10 minutes:
+
+```bash
+# accepts a full header line, a bare cookie string, or a bare token
+printf 'Cookie: session=...; other=...
+' > ~/.codebuddy/plan-credits-auth
+chmod 600 ~/.codebuddy/plan-credits-auth
+```
+
+The row then shows `plan 40% used (800/2000)` under **Credits used**, with
+`credits as of Nm ago (codebuddy)` in the Note. Only the allowance keys
+(`cycleTotal`, `cycleRemain`, `cycleUsed`) are read, at any depth; a response
+without them is not treated as a balance, and the last good balance survives a
+failed refresh so the age keeps telling the truth. The cached balance lives in
+`~/.local/ptk/codebuddy-credits.json` (owner-only). Without the auth file the
+row says `usage only; add plan-credits-auth in ~/.codebuddy for a credit
+balance` and no network call is made.
+
+If the response shape ever changes, set `PLANTRACK_DEBUG_PAYLOAD=1` and run
+`plantrack status --refresh`: the raw JSON lands in
+`~/.local/ptk/payloads/codebuddy-credits.json` so the parser can be fixed
+without guessing.
 
 ### Qoder CLI credits
 

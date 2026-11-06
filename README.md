@@ -338,11 +338,18 @@ quota response. So the balance is opt-in: put one header line in
 from that billing endpoint (POST, `{}` body) at most once every 10 minutes:
 
 ```bash
-# accepts a full header line, a bare cookie string, or a bare token
-printf 'Cookie: session=...; other=...
+# one header line: Name: value. A bare token becomes a bearer.
+printf 'Authorization: Bearer <token>
 ' > ~/.codebuddy/plan-credits-auth
 chmod 600 ~/.codebuddy/plan-credits-auth
 ```
+
+The console authenticates this endpoint with a bearer token, not with its
+session cookies: sending the whole `Cookie` header still gets `401
+Authorization Required` from the gateway. Copy the `Authorization` request
+header of a `billing/meter/...` call from DevTools (or a key from
+`codebuddy.ai/profile/keys`). Any single `Name: value` line is passed through
+as that header, so a differently named token header also works.
 
 The row then shows `plan 40% used (800/2000)` under **Credits used**, with
 `credits as of Nm ago (codebuddy)` in the Note. Only the allowance keys

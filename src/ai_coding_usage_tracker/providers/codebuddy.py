@@ -130,10 +130,10 @@ def cache_file(home: Path) -> Path:
 def _auth_header(home: Path) -> dict[str, str] | None:
     """The one header line from the opt-in auth file, shaped for requests.
 
-    Accepted forms, in the order they are tried: a full `Cookie: ...` or
-    `Authorization: ...` line, a bare `a=b; c=d` cookie string, or a bare token
-    (sent as a bearer). Anything else is treated as unusable rather than sent
-    somewhere it would fail silently.
+    Accepted forms, in the order they are tried: one `Name: value` header line
+    (Cookie, Authorization, or whatever name the console itself uses), a bare
+    `a=b; c=d` cookie string, or a bare token (sent as a bearer). Anything else
+    is treated as unusable rather than sent somewhere it would fail silently.
     """
     try:
         with auth_file(home).open("r", encoding="utf-8") as fh:
@@ -143,8 +143,12 @@ def _auth_header(home: Path) -> dict[str, str] | None:
     if not line:
         return None
     name, sep, value = line.partition(":")
-    if sep and name.strip().lower() in {"cookie", "authorization"} and value.strip():
-        return {name.strip(): value.strip()}
+    header_name = name.strip()
+    # Any single `Name: value` line goes through as that header, so a token the
+    # console sends under a name of its own (not just Authorization) works
+    # without a code change. A header name cannot contain a space.
+    if sep and value.strip() and header_name and " " not in header_name:
+        return {header_name: value.strip()}
     first = line.split("=", 1)[0]
     if "=" in line and " " not in first:
         return {"Cookie": line}

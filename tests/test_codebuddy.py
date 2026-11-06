@@ -234,6 +234,8 @@ def test_auth_header_accepts_cookie_token_and_bare_cookie_line(home: Path) -> No
     assert codebuddy._auth_header(home) == {"Cookie": "session=abc; uid=1"}
     write_auth(home, "plain-token")
     assert codebuddy._auth_header(home) == {"Authorization": "Bearer plain-token"}
+    write_auth(home, "X-Access-Token: abc123")
+    assert codebuddy._auth_header(home) == {"X-Access-Token": "abc123"}
 
 
 def test_balance_is_fetched_once_and_cached(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

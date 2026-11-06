@@ -330,46 +330,42 @@ works with no key, no login file and no network:
 |---|---|---|---|---|---|---|
 | 2026-11-06 | CodeBuddy Code (Tencent) | deepseek-v4.1-flash | 16.8M | 96.3k | 16.5M | 149 |
 
-The CLI itself has no `usage` or `credits` subcommand, never calls
-`billing/meter/get-user-resource-summary`, and neither the login state nor the
-transcripts carry a plan tier — unlike qodercli, which at least used to log its
-quota response. So the balance is opt-in: put one header line in
-`~/.codebuddy/plan-credits-auth` and `status` will fetch the cycle's allowance
-from that billing endpoint (POST, `{}` body) at most once every 10 minutes:
+The CLI itself has no `usage` or `credits` subcommand, never calls a billing
+endpoint, and neither the login state nor the transcripts carry a plan tier —
+unlike qodercli, which at least used to log its quota response. So the balance
+is opt-in: put one header line in `~/.codebuddy/plan-credits-auth` and `status`
+fetches the cycle's allowance from the console's own billing endpoint at most
+once every ten minutes.
 
 ```bash
-# one header line: Name: value. A bare token becomes a bearer.
-printf 'Authorization: Bearer <token>
-' > ~/.codebuddy/plan-credits-auth
+printf 'Cookie: session=...; session_2=...\n' > ~/.codebuddy/plan-credits-auth
 chmod 600 ~/.codebuddy/plan-credits-auth
 ```
 
-The auth file can take a second line to pick the host, since the same summary
-is served by both consoles and an account lives on one of them:
+CodeBuddy and WorkBuddy are two front-ends of one account and serve the same
+numbers; the default is WorkBuddy's summary, which needs no request body:
 
 ```bash
-Cookie: session=...; session_2=...
-URL: https://www.workbuddy.cn/billing/meter/get-user-resource-summary
+# default
+POST https://www.workbuddy.cn/billing/meter/get-user-resource-summary   {}
+# CodeBuddy's package listing, if you prefer it (the body is built for you)
+URL: https://www.codebuddy.cn/billing/meter/get-user-resource-free-packages
 ```
 
-(`URL:` is optional; the default is the CodeBuddy host.)
+A `URL:` line under the cookie picks the second one. Both responses are read:
+`data.CreditGroups` / `data.Packages` (`CycleTotalCapacity` / `CycleUsedCapacity`,
+with `Precise` decimal twins) and `SubscriptionPackageName` from WorkBuddy,
+`data.Accounts[]` (`PackageName`, `CycleCapacitySize` / `CycleCapacityUsed`,
+`CycleEndTime`) from the package listing.
 
 Each successful call invalidates the session: the next request with the same
-cookie answers `401`, so one paste buys exactly one refresh. plantrack caches
-that result for ten minutes and keeps showing it with its age; when the age
-stops moving, paste a new cookie. The response is read from
-`data.Accounts[]` (the free-package listing: `PackageName`,
-`CycleCapacitySize` / `CycleCapacityUsed`, `CycleEndTime`) with the WorkBuddy
-`data.CreditGroups` / `data.Packages` shape as a fallbackand `SubscriptionPackageName`.
-
-The row then shows `plan 40% used (800/2000)` under **Credits used**, with
-`credits as of Nm ago (codebuddy)` in the Note. Only the allowance keys
-(`cycleTotal`, `cycleRemain`, `cycleUsed`) are read, at any depth; a response
-without them is not treated as a balance, and the last good balance survives a
-failed refresh so the age keeps telling the truth. The cached balance lives in
-`~/.local/ptk/codebuddy-credits.json` (owner-only). Without the auth file the
-row says `usage only; add plan-credits-auth in ~/.codebuddy for a credit
-balance` and no network call is made.
+cookie answers `401`, so one paste buys exactly one refresh. The result is
+cached for ten minutes and keeps showing with its age; when the age stops
+moving, paste a new cookie. A failed refresh never blanks the row — the old
+balance stays, with the reason (`credit fetch failed: HTTP 401, ...`) beside it.
+Without the auth file, the row says `usage only; add plan-credits-auth in
+~/.codebuddy for a credit balance` and no network call is made. The cached
+balance lives in `~/.local/ptk/codebuddy-credits.json` (owner-only).
 
 If the response shape ever changes, set `PLANTRACK_DEBUG_PAYLOAD=1` and run
 `plantrack status --refresh`: the raw JSON lands in

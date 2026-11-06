@@ -30,7 +30,7 @@ from ..parsing import ms_to_datetime, parse_iso, positive_int, read_json_dict
 PLAN_ID = "codebuddy"
 SOURCE = "codebuddy"
 
-CREDITS_URL = "https://www.codebuddy.cn/billing/meter/get-user-resource-free-packages"
+CREDITS_URL = "https://www.workbuddy.cn/billing/meter/get-user-resource-summary"
 # Catalog codes the console asks for. Anything outside this list the account
 # does not have, so sending all of them is the same as sending none.
 _PACKAGE_CODES = (
@@ -295,16 +295,17 @@ def parse_credits(payload: object, now: datetime | None = None) -> CreditBalance
     )
 
 
-def _request_body() -> dict:
-    """The console's own request body, with today's slice."""
-    today = datetime.now(tz=timezone(timedelta(hours=8))).date()
-    day = today.isoformat()
+def _request_body(url: str) -> dict:
+    """The body the console sends: filters for the package listing, nothing else."""
+    if "free-packages" not in url:
+        return {}
+    today = datetime.now(tz=timezone(timedelta(hours=8))).date().isoformat()
     return {
         "PageNumber": 1,
         "PageSize": 200,
         "Status": [0],
-        "SlicePeriodStartTime": f"{day} 00:00:00",
-        "SlicePeriodEndTime": f"{day} 23:59:59",
+        "SlicePeriodStartTime": f"{today} 00:00:00",
+        "SlicePeriodEndTime": f"{today} 23:59:59",
         "PackageCodes": list(_PACKAGE_CODES),
     }
 
@@ -333,7 +334,7 @@ def _post_summary(
                 "x-client-platform": "web",
                 **headers,
             },
-            json=_request_body(),
+            json=_request_body(url),
             timeout=timeout,
         )
     except requests.RequestException as exc:

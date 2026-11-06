@@ -449,7 +449,11 @@ def test_parse_credits_reads_the_free_package_accounts() -> None:
 
 
 def test_request_body_matches_the_console() -> None:
-    body = codebuddy._request_body()
-    assert body["PackageCodes"]
-    assert body["SlicePeriodStartTime"].endswith("00:00:00")
-    assert body["Status"] == [0]
+    body = codebuddy._request_body(codebuddy.CREDITS_URL)
+    assert body == {}  # the WorkBuddy summary takes no body
+    listed = codebuddy._request_body(
+        "https://www.codebuddy.cn/billing/meter/get-user-resource-free-packages"
+    )
+    assert listed["PackageCodes"]
+    assert listed["SlicePeriodStartTime"].endswith("00:00:00")
+    assert listed["Status"] == [0]

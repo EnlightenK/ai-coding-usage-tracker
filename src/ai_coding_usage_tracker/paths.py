@@ -39,6 +39,10 @@ def codex_dir(home: Path) -> Path:
     return home / ".codex"
 
 
+def codebuddy_dir(home: Path) -> Path:
+    return home / ".codebuddy"
+
+
 def opencode_config_dir(home: Path) -> Path:
     return home / ".config" / "opencode"
 

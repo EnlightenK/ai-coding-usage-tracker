@@ -141,9 +141,9 @@ uv run plantrack usage --plan glm-intl      # one plan only
 uv run plantrack usage --plan chatgpt-codex --days 7
 ```
 
-Plan ids: `minimax-cn`, `minimax-intl`, `glm-intl`, `claude-code`, `chatgpt-codex`,
-`qoder-intl`, `qoder-cn` (Qoder plans report credits in `status` only; they have
-no token usage rows).
+Plan ids: `minimax-cn`, `minimax-intl`, `glm-intl`, `claude-code`,
+`chatgpt-codex`, `codebuddy`, `qoder-intl`, `qoder-cn` (Qoder plans report
+credits in `status` only; they have no token usage rows).
 
 For an authenticated ChatGPT Codex plan, usage first comes from account-wide
 daily buckets returned by the local Codex App Server. Those buckets are a
@@ -157,6 +157,7 @@ local tool logs:
 | Source | Log location |
 |---|---|
 | Claude Code | `~/.claude/projects/**/*.jsonl` |
+| CodeBuddy Code | `~/.codebuddy/projects/**/*.jsonl` |
 | Codex | `~/.codex/sessions/**/*.jsonl` + `archived_sessions/` |
 | OpenCode | `~/.local/share/opencode/storage/{message,part}/` |
 
@@ -192,10 +193,10 @@ in the tool's config files and stores it in plantrack's config with the same
 re-run never overwrites one — it reports the plan as already tracked. If the
 tool config later rotates the key, refresh with `plan remove PLAN_ID` followed
 by `plan add PLAN_ID --from-scan`, or store the new key with `--api-key`. OAuth
-plans (`claude-code`, `chatgpt-codex`) and the Qoder plans (`qoder-intl`,
-`qoder-cn`) have no key to store, so `--from-scan` on them only enables the
-plan and confirms tracking comes from their credential or login-state file;
-`--api-key` is refused for the Qoder plans. A plan whose credentials discovery cannot see exits with an
+plans (`claude-code`, `chatgpt-codex`), CodeBuddy Code (`codebuddy`) and the
+Qoder plans (`qoder-intl`, `qoder-cn`) have no key to store, so `--from-scan` on
+them only enables the plan and confirms tracking comes from their credential,
+transcripts or login-state file; `--api-key` is refused for them. A plan whose credentials discovery cannot see exits with an
 error listing what IS discoverable.
 
 ### `scan` — inspect what plantrack can see on this PC
@@ -314,7 +315,29 @@ project root, move it to `~/.local/ptk/session-key`.
 | GLM (Z.ai) | opencode `auth.json`, `~/.claude/settings-glm.json` | Live API (`/api/monitor/usage/quota/limit`) |
 | Claude Code | `~/.claude/.credentials.json` (OAuth) | Statusline capture + optional session-key refresh; subscription from `/api/oauth/profile` |
 | ChatGPT Codex | `~/.codex/auth.json` (ChatGPT login) | Local Codex App Server (`account/rateLimits/read`, `account/usage/read`) with local session fallback |
+| CodeBuddy Code | `~/.codebuddy/projects/**/*.jsonl` (transcripts only) | No quota source: the CLI never calls the billing API, so the row says usage-only |
 | Qoder CLI (Intl / CN) | `~/.qoder/.qoder-app-status.json` / `~/.qoder-cn/.qoder-app-status.json` (login state only) | Last `/api/v2/quota/usage` response logged in `~/.qoder*/logs/runs/*/qodercli.log` |
+
+### CodeBuddy Code usage
+
+CodeBuddy Code writes one transcript per session under
+`~/.codebuddy/projects/<project>/`, and every model step in it records the
+tokens it spent (input, output and cached input) together with the model. Those
+records are the whole of what plantrack reads, so `usage --plan codebuddy`
+works with no key, no login file and no network:
+
+| Date | Plan | Model | In | Out | Cache R | Reqs |
+|---|---|---|---|---|---|---|
+| 2026-11-06 | CodeBuddy Code (Tencent) | deepseek-v4.1-flash | 16.8M | 96.3k | 16.5M | 149 |
+
+There is no balance to show. The CLI has no `usage` or `credits` subcommand,
+never calls `billing/meter/get-user-resource-summary`, and neither the login
+state nor the transcripts carry a plan tier — unlike qodercli, which at least
+used to log its quota response. The `status` row therefore exists for
+visibility (so the plan is listed and `plan disable codebuddy` works) and says
+`usage only; CodeBuddy reports no quota locally`. Reading the free-plan
+allowance would mean calling that billing endpoint with a browser cookie, so
+plantrack leaves it alone.
 
 ### Qoder CLI credits
 

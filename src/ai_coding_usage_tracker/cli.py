@@ -542,12 +542,17 @@ def _track_plan_from_scan(target_home: Path, plan: DiscoveredPlan) -> tuple[str,
     if "plantrack config" in plan.key_sources:
         config.set_disabled(target_home, plan.plan_id, False)
         return "already tracked via the stored API key", None
-    if plan.auth_kind == "oauth":
+    if plan.auth_kind in {"oauth", "local"}:
+        # oauth plans carry a credential file, `local` plans (CodeBuddy) only
+        # have transcripts on disk; neither has a key worth storing, and an
+        # empty manual key would be written as if it were one.
         config.set_disabled(target_home, plan.plan_id, False)
-        return (
-            "tracked from its own credentials (nothing to store)",
-            f"Credentials: {escape(plan.key_sources[0])}",
+        detail = (
+            f"Transcripts: {escape(plan.key_sources[0])}"
+            if plan.auth_kind == "local"
+            else f"Credentials: {escape(plan.key_sources[0])}"
         )
+        return "tracked from what is already on disk (nothing to store)", detail
     if not config.set_manual_key(target_home, plan.plan_id, plan.api_key or "", plan.api_host):
         err_console.print(
             f"[red]Could not write {escape(str(config.config_file(target_home)))}.[/red]"

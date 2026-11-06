@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from . import paths
 from .config import disabled_plans, manual_keys
 from .parsing import read_json_dict
-from .providers import qoder
+from .providers import codebuddy, qoder
 
 
 @dataclass
@@ -34,6 +34,7 @@ PLAN_LABELS: dict[str, str] = {
     "glm-intl": "GLM Coding Plan (Z.ai Intl)",
     "claude-code": "Claude Code (Anthropic)",
     "chatgpt-codex": "ChatGPT Codex (OpenAI)",
+    "codebuddy": "CodeBuddy Code (Tencent)",
     "qoder-intl": "Qoder CLI (Intl)",
     "qoder-cn": "Qoder CLI (CN)",
 }
@@ -46,13 +47,14 @@ PROVIDER_NAMES: dict[str, str] = {
     "glm-intl": "Z.ai",
     "claude-code": "Anthropic",
     "chatgpt-codex": "OpenAI",
+    "codebuddy": "Tencent",
     "qoder-intl": "Qoder",
     "qoder-cn": "Qoder",
 }
 
 # Plans tracked from a tool's own login state: there is no API key to store,
 # so a manually added key is never attached to them.
-KEYLESS_PLANS: frozenset[str] = frozenset(qoder.PLAN_IDS)
+KEYLESS_PLANS: frozenset[str] = frozenset((*qoder.PLAN_IDS, codebuddy.PLAN_ID))
 
 OPENCODE_PROVIDER_TO_PLAN: dict[str, str] = {
     "zai-coding-plan": "glm-intl",
@@ -230,6 +232,17 @@ def _find_qoder_login(home: Path, plan: DiscoveredPlan) -> None:
         plan.key_sources.append(f"~/{folder}/logs/runs")
 
 
+def _find_codebuddy(home: Path, plan: DiscoveredPlan) -> None:
+    """Mark CodeBuddy Code as present when its CLI has written a transcript.
+
+    The transcripts under `projects/` are the only local evidence: the login
+    state holds no account or plan detail, and nothing under `~/.codebuddy` is
+    a credential plantrack needs.
+    """
+    if codebuddy.projects_dir(home).is_dir():
+        plan.key_sources.append("~/.codebuddy/projects")
+
+
 def discover_plans(
     home: Path | None = None, *, include_disabled: bool = False
 ) -> list[DiscoveredPlan]:
@@ -310,6 +323,8 @@ def discover_plans(
     codex_auth = read_json_dict(paths.codex_dir(home) / "auth.json")
     if codex_auth and codex_auth.get("auth_mode") == "chatgpt":
         codex_plan.key_sources.append("~/.codex/auth.json")
+
+    _find_codebuddy(home, ensure(codebuddy.PLAN_ID, "local"))
 
     for plan_id in qoder.PLAN_IDS:
         _find_qoder_login(home, ensure(plan_id, "oauth"))

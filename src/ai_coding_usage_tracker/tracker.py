@@ -11,7 +11,16 @@ from . import paths, store
 from .discovery import DiscoveredPlan, discover_plans
 from .models import PlanStatus, QuotaWindow, SubscriptionInfo, has_usable_quota
 from .parsing import age_text, parse_iso
-from .providers import claude, claude_limits, claude_profile, codex, minimax, qoder, zai
+from .providers import (
+    claude,
+    claude_limits,
+    claude_profile,
+    codebuddy,
+    codex,
+    minimax,
+    qoder,
+    zai,
+)
 
 DEFAULT_CACHE_TTL = 300.0
 # How long the main thread waits on the result queue before checking for a
@@ -289,6 +298,20 @@ def _status_for_plan(plan: DiscoveredPlan, home: Path) -> PlanStatus:
             subscription=subscription,
             quotas=quotas,
             note=note,
+        )
+    if plan.plan_id == codebuddy.PLAN_ID:
+        # Nothing local reports a CodeBuddy allowance: the CLI never calls the
+        # billing API and the transcripts hold tokens, not credits. The row is
+        # here so the plan is visible, and it points at `usage` for numbers.
+        return PlanStatus(
+            plan_id=plan.plan_id,
+            provider=plan.provider,
+            name=plan.name,
+            region=plan.region,
+            auth_kind=plan.auth_kind,
+            configured=configured,
+            active=None,
+            note="usage only; CodeBuddy reports no quota locally",
         )
     if plan.plan_id in qoder.PLAN_IDS:
         return _qoder_status(plan, home, configured)

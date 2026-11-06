@@ -133,6 +133,47 @@ def test_status_accepts_env_tz(fake_env: pytest.MonkeyPatch, home: Path) -> None
     assert "UTC+09:00" in result.stdout
 
 
+def test_status_watch_cannot_combine_with_json(fake_env: pytest.MonkeyPatch) -> None:
+    result = runner.invoke(app, ["status", "--watch", "--json"])
+    assert result.exit_code == 2
+    assert "--watch cannot be combined with --json" in result.stderr
+
+
+def test_status_watch_redraws_and_stops_on_interrupt(
+    fake_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_coding_usage_tracker import cli
+
+    intervals: list[float] = []
+
+    def stop(seconds: float) -> None:
+        intervals.append(seconds)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "sleep", stop)
+    result = runner.invoke(app, ["status", "--watch", "--interval", "2.5"])
+    assert result.exit_code == 0
+    assert "MiniMax Coding Plan (CN)" in result.output
+    assert "every 2.5s" in result.output
+    assert intervals == [2.5]
+    assert "stopped" in result.output
+
+
+def test_status_watch_ticks_write_no_history(
+    fake_env: pytest.MonkeyPatch, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redraw refreshes the cache but must not add a snapshot row per tick."""
+    from ai_coding_usage_tracker import cli, store
+
+    def stop(seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "sleep", stop)
+    assert runner.invoke(app, ["status", "--watch"]).exit_code == 0
+    assert store.status_history(home, hours=1) == []
+    assert store.cached_status(home, "minimax-cn", 3600) is not None
+
+
 def _claude_subscription_cell(home: Path) -> str:
     """Render the Subscription cell for the Claude plan, unwrapped by a table."""
     claude_status = {s.plan_id: s for s in collect_statuses(home)}["claude-code"]

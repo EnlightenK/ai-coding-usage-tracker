@@ -25,13 +25,20 @@ CAPTURE_NOTE_PREFIXES = (
 
 
 def collect_statuses(
-    home: Path | None = None, *, max_cache_age: float = DEFAULT_CACHE_TTL, refresh: bool = False
+    home: Path | None = None,
+    *,
+    max_cache_age: float = DEFAULT_CACHE_TTL,
+    refresh: bool = False,
+    snapshot: bool = True,
 ) -> list[PlanStatus]:
     """Build the current status for every discovered plan, checked in parallel.
 
     Fresh results from the last `max_cache_age` seconds are served from the
     local store; `refresh` bypasses the cache read (a fresh fetch still
-    updates both the cache and the status snapshots).
+    updates both the cache and the status snapshots). `snapshot=False` keeps
+    the cache fresh but writes no status history, which is what a watch loop
+    wants: it re-reads local captures every few seconds and would otherwise
+    record a snapshot row per tick.
     """
     home = home or paths.default_home()
     plans = discover_plans(home)
@@ -58,7 +65,7 @@ def collect_statuses(
     if missing:
         with ThreadPoolExecutor(max_workers=min(len(missing), 8)) as pool:
             fetched = list(pool.map(lambda plan: _safe_status_for_plan(plan, home), missing))
-        store.record_status(home, fetched)
+        store.record_status(home, fetched, snapshot=snapshot)
         fetched_by_id = {status.plan_id: status for status in fetched}
         for index, plan in enumerate(plans):
             if results[index] is None and plan.plan_id in fetched_by_id:

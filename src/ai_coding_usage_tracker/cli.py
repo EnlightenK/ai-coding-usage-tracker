@@ -8,6 +8,7 @@ import sys
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from time import sleep
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -249,27 +250,8 @@ def _has_credit_windows(quota_lists: list[list[QuotaWindow]]) -> bool:
     return any(is_credit_window(quota) for quotas in quota_lists for quota in quotas)
 
 
-@app.command()
-def status(
-    json_output: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
-    tz_name: str | None = typer.Option(
-        None,
-        "--tz",
-        help=f"Timezone for reset times (default: {DEFAULT_TZ} or {TZ_ENV} env var).",
-    ),
-    refresh: bool = typer.Option(
-        False, "--refresh", help="Bypass the status cache and fetch live data."
-    ),
-    home: Path | None = typer.Option(None, help="Home directory to scan."),
-) -> None:
-    """Show quota windows and subscription state for every discovered plan."""
-    tz = _resolve_tz(tz_name or os.environ.get(TZ_ENV))
-    statuses = collect_statuses(
-        home or paths.default_home(), max_cache_age=_cache_ttl(), refresh=refresh
-    )
-    if json_output:
-        console.print_json(json_lib.dumps([asdict(s) for s in statuses], default=str))
-        return
+def _status_table(statuses: list[PlanStatus], tz: timezone | ZoneInfo) -> Table:
+    """Render the status rows as a table with one column per quota kind."""
     table = Table(title=f"AI Coding Plans (reset times in {_tz_label(tz)})", show_lines=False)
     table.add_column("Plan", style="bold")
     table.add_column("Auth")
@@ -298,7 +280,69 @@ def status(
             *([_credits_text(item.quotas)] if show_credits else []),
             _fmt_note(item),
         )
-    console.print(table)
+    return table
+
+
+def _watch_statuses(home: Path, tz: timezone | ZoneInfo, interval: float, refresh: bool) -> None:
+    """Re-draw the status table until interrupted.
+
+    Each tick goes back through the collector, so captures that live on disk -
+    the Qoder run logs, the Claude statusline file - are re-read and a row
+    updates as soon as the tool writes new numbers. Network plans still use the
+    status cache, so leaving a watch open does not hammer their APIs. Ticks
+    refresh that cache but record no status history.
+    """
+    try:
+        while True:
+            statuses = collect_statuses(
+                home, max_cache_age=_cache_ttl(), refresh=refresh, snapshot=False
+            )
+            refresh = False
+            if console.is_terminal:
+                console.clear()
+            console.print(_status_table(statuses, tz))
+            console.print(
+                f"[dim]updated {datetime.now().strftime('%H:%M:%S')} · "
+                f"every {interval:g}s · Ctrl+C to stop[/dim]"
+            )
+            sleep(interval)
+    except KeyboardInterrupt:
+        console.print("[dim]stopped[/dim]")
+
+
+@app.command()
+def status(
+    json_output: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
+    tz_name: str | None = typer.Option(
+        None,
+        "--tz",
+        help=f"Timezone for reset times (default: {DEFAULT_TZ} or {TZ_ENV} env var).",
+    ),
+    refresh: bool = typer.Option(
+        False, "--refresh", help="Bypass the status cache and fetch live data."
+    ),
+    watch: bool = typer.Option(
+        False, "--watch", "-w", help="Keep the table open and re-read it every few seconds."
+    ),
+    interval: float = typer.Option(
+        5.0, "--interval", min=0.5, help="Seconds between --watch redraws."
+    ),
+    home: Path | None = typer.Option(None, help="Home directory to scan."),
+) -> None:
+    """Show quota windows and subscription state for every discovered plan."""
+    tz = _resolve_tz(tz_name or os.environ.get(TZ_ENV))
+    target_home = home or paths.default_home()
+    if watch and json_output:
+        err_console.print("--watch cannot be combined with --json")
+        raise typer.Exit(2)
+    if watch:
+        _watch_statuses(target_home, tz, interval, refresh)
+        return
+    statuses = collect_statuses(target_home, max_cache_age=_cache_ttl(), refresh=refresh)
+    if json_output:
+        console.print_json(json_lib.dumps([asdict(s) for s in statuses], default=str))
+        return
+    console.print(_status_table(statuses, tz))
 
 
 def _usage_table(records: list[UsageRecord], title: str) -> Table:

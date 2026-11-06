@@ -178,8 +178,12 @@ def usage_history(
 # --- status snapshots and cache ----------------------------------------------
 
 
-def record_status(home: Path | None, statuses: list[PlanStatus]) -> None:
-    """Store one timestamped snapshot per plan and refresh the status cache."""
+def record_status(home: Path | None, statuses: list[PlanStatus], *, snapshot: bool = True) -> None:
+    """Store one timestamped snapshot per plan and refresh the status cache.
+
+    `snapshot=False` updates only the cache. A watch loop calls this every
+    few seconds, and a history row per tick would drown the real changes.
+    """
     now = datetime.now(tz=timezone.utc)
     rows = [
         (
@@ -206,20 +210,21 @@ def record_status(home: Path | None, statuses: list[PlanStatus]) -> None:
     ]
     cutoff = (now - SNAPSHOT_RETENTION).isoformat()
     with closing(_connect(home)) as conn, conn:
-        conn.executemany(
-            """
-            INSERT INTO status_snapshots
-                (captured_at, plan_id, active, plan_type, days_left, quotas, note)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (captured_at, plan_id) DO UPDATE SET
-                active = excluded.active,
-                plan_type = excluded.plan_type,
-                days_left = excluded.days_left,
-                quotas = excluded.quotas,
-                note = excluded.note
-            """,
-            rows,
-        )
+        if snapshot:
+            conn.executemany(
+                """
+                INSERT INTO status_snapshots
+                    (captured_at, plan_id, active, plan_type, days_left, quotas, note)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (captured_at, plan_id) DO UPDATE SET
+                    active = excluded.active,
+                    plan_type = excluded.plan_type,
+                    days_left = excluded.days_left,
+                    quotas = excluded.quotas,
+                    note = excluded.note
+                """,
+                rows,
+            )
         conn.execute("DELETE FROM status_snapshots WHERE captured_at < ?", (cutoff,))
         conn.executemany(
             """

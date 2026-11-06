@@ -107,6 +107,8 @@ uv run plantrack status                     # all plans, reset times in Hong Kon
 uv run plantrack status --tz Asia/Tokyo     # reset times in another timezone
 uv run plantrack status --refresh           # bypass the cache, fetch live data
 uv run plantrack status --json              # machine-readable JSON
+uv run plantrack status --watch             # keep the table open, redraw every 5s
+uv run plantrack status --watch --interval 2
 ```
 
 - Quota windows (5-hour / weekly) are fetched live from the provider APIs where
@@ -117,6 +119,11 @@ uv run plantrack status --json              # machine-readable JSON
   `PLANTRACK_CACHE_TTL` seconds, or bypass once with `--refresh`), so repeated
   runs are instant and providers are not hammered. Cached rows say so in the
   Note column.
+- `--watch` re-reads everything on disk once per interval, so rows backed by a
+  local capture — the Qoder credit snapshots and the Claude statusline file —
+  change as soon as the tool writes new numbers. Provider APIs still obey the
+  5-minute cache (the first redraw honours `--refresh`), and redraws refresh
+  the cache without adding a history row per tick. Stop with Ctrl+C.
 - Claude Code windows come from the statusline capture (see below).
 - Reset times render in `Asia/Hong_Kong` by default. Override per-run with
   `--tz`, or persistently with the `PLANTRACK_TZ` environment variable.
@@ -332,6 +339,11 @@ skips runs whose `manifest.json` records a CLI version that logs no bodies
 (only `cli_version` is read from it), and examines at most the last 64 MB of
 the 40 newest logs, so it stays fast on machines with gigabytes of Qoder
 logs.
+
+Because a run log is just a file, `status --watch` re-reads it on every redraw:
+the moment qodercli appends a quota response, the next tick shows it. On 1.1.83
+there is nothing new to find, so the row stays at its last snapshot and keeps
+saying so.
 
 ### What the Subscription column means
 

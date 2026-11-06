@@ -284,9 +284,9 @@ def test_balance_is_fetched_once_and_cached(home: Path, monkeypatch: pytest.Monk
     write_auth(home, "Cookie: session=abc")
     posts: list[dict] = []
 
-    def fake_post(url: str, headers: dict, timeout: float) -> tuple[object, None]:
+    def fake_post(url: str, headers: dict, timeout: float) -> tuple[object, None, dict]:
         posts.append(headers)
-        return SUMMARY, None
+        return SUMMARY, None, {}
 
     monkeypatch.setattr(codebuddy, "_post_summary", fake_post)
     first = codebuddy.latest_credits(home)
@@ -307,7 +307,9 @@ def test_a_failed_refresh_keeps_the_last_good_balance(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_auth(home, "Cookie: session=abc")
-    monkeypatch.setattr(codebuddy, "_post_summary", lambda url, headers, timeout: (SUMMARY, None))
+    monkeypatch.setattr(
+        codebuddy, "_post_summary", lambda url, headers, timeout: (SUMMARY, None, {})
+    )
     good = codebuddy.latest_credits(home)
     assert good is not None
 
@@ -315,7 +317,7 @@ def test_a_failed_refresh_keeps_the_last_good_balance(
     monkeypatch.setattr(
         codebuddy,
         "_post_summary",
-        lambda url, headers, timeout: (None, "HTTP 401, the cookie or token is not accepted"),
+        lambda url, headers, timeout: (None, "HTTP 401, the cookie or token is not accepted", {}),
     )
     kept = codebuddy.latest_credits(home, now=later)
     assert kept is not None
@@ -327,7 +329,9 @@ def test_status_shows_every_credit_pool(
 ) -> None:
     write_transcript(home, [step("a", TODAY, usage={"input_tokens": 1, "output_tokens": 1})])
     write_auth(home, "Cookie: session=abc")
-    monkeypatch.setattr(codebuddy, "_post_summary", lambda url, headers, timeout: (SUMMARY, None))
+    monkeypatch.setattr(
+        codebuddy, "_post_summary", lambda url, headers, timeout: (SUMMARY, None, {})
+    )
     monkeypatch.setenv("PLANTRACK_HOME", str(home))
 
     row = next(s for s in collect_statuses(home) if s.plan_id == "codebuddy")
@@ -354,7 +358,7 @@ def test_a_rejected_cookie_is_named_in_the_note(
     monkeypatch.setattr(
         codebuddy,
         "_post_summary",
-        lambda url, headers, timeout: (None, "HTTP 401, the cookie or token is not accepted"),
+        lambda url, headers, timeout: (None, "HTTP 401, the cookie or token is not accepted", {}),
     )
     row = next(s for s in collect_statuses(home) if s.plan_id == "codebuddy")
     assert row.quotas == []
@@ -387,3 +391,28 @@ def test_pool_accepts_capacity_names_without_the_cycle_prefix() -> None:
         25.0,
         100.0,
     )
+
+
+def test_renewed_cookies_are_written_back(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The console renews its session per call; dropping it breaks the next one."""
+    write_auth(home, "Cookie: session=old; session_2=keep; i18next=zh-CN")
+    monkeypatch.setattr(
+        codebuddy,
+        "_post_summary",
+        lambda url, headers, timeout: (
+            SUMMARY,
+            None,
+            {"session": "new", "session_2": ""},
+        ),
+    )
+    assert codebuddy.latest_credits(home) is not None
+    saved = (home / ".codebuddy" / "plan-credits-auth").read_text(encoding="utf-8")
+    assert "session=new" in saved
+    assert "session_2=keep" in saved  # an empty renewal must not wipe it
+    assert "i18next=zh-CN" in saved
+
+
+def test_a_non_cookie_header_is_left_alone(home: Path) -> None:
+    write_auth(home, "Authorization: Bearer t0k")
+    assert codebuddy._save_cookies(home, {"session": "new"}) is False
+    assert "Bearer t0k" in (home / ".codebuddy" / "plan-credits-auth").read_text(encoding="utf-8")

@@ -354,15 +354,14 @@ URL: https://www.workbuddy.cn/billing/meter/get-user-resource-summary
 
 (`URL:` is optional; the default is the CodeBuddy host.)
 
-Caveat worth knowing before you rely on it: the console's `session` cookie is
-short-lived and rotates on use — the gateway answers `Set-Cookie` on every
-call, and a copy goes stale as soon as the browser (or a previous fetch) makes
-the next request. A freshly copied cookie is usually good for one refresh; the
-cached balance then stays on screen with its age, and `credit fetch failed:
-HTTP 401` means it is time to copy a new one. The parser reads
-`data.CreditGroups` / `data.Packages` (`CycleTotalCapacity` and
-`CycleUsedCapacity`, with a fallback to `TotalCapacity` / `UsedCapacity`) and
-`SubscriptionPackageName`.
+The console renews `session` on every call, so plantrack writes the renewed
+values back into the auth file after each fetch — otherwise the copy would be
+good for exactly one request. The cost: the browser tab holding the old value
+is signed out, and vice versa, so use one or the other (or re-copy after a
+console session). A clear (`session=`) sent with a 401 never overwrites a
+value that still works. The parser reads `data.CreditGroups` /
+`data.Packages` (`CycleTotalCapacity` / `CycleUsedCapacity`, with a fallback to
+`TotalCapacity` / `UsedCapacity`) and `SubscriptionPackageName`.
 
 The row then shows `plan 40% used (800/2000)` under **Credits used**, with
 `credits as of Nm ago (codebuddy)` in the Note. Only the allowance keys

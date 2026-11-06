@@ -242,12 +242,14 @@ def parse_credits(payload: object, now: datetime | None = None) -> CreditBalance
 
 def _post_summary(
     url: str, headers: dict[str, str], timeout: float
-) -> tuple[object | None, str | None]:
+) -> tuple[object | None, str | None, dict[str, str]]:
     """POST the billing summary; returns (payload, why it failed).
 
     The reason matters to the user: a 401 means the stored cookie went stale,
     while a timeout or an HTML error page means something else entirely, and
-    the Note column has room to say which.
+    the Note column has room to say which. The third element is every cookie
+    the response (re)issued - the console's session is renewed per call, so
+    dropping them is what makes the next call fail.
     """
     try:
         response = requests.post(
@@ -266,15 +268,17 @@ def _post_summary(
             timeout=timeout,
         )
     except requests.RequestException as exc:
-        return None, type(exc).__name__
+        return None, type(exc).__name__, {}
+    renewed = {name: value for name, value in response.cookies.items() if value}
     if response.status_code in {401, 403}:
-        return None, f"HTTP {response.status_code}, the cookie or token is not accepted"
+        reason = f"HTTP {response.status_code}, the cookie or token is not accepted"
+        return None, reason, renewed
     if response.status_code >= 400:
-        return None, f"HTTP {response.status_code}"
+        return None, f"HTTP {response.status_code}", renewed
     try:
-        return response.json(), None
+        return response.json(), None, renewed
     except ValueError:
-        return None, "response was not JSON"
+        return None, "response was not JSON", renewed
 
 
 def _load_cached(home: Path) -> CreditBalance | None:
@@ -317,6 +321,45 @@ def _store_cached(home: Path, balance: CreditBalance) -> None:
     fileutil.secure_write_text(cache_file(home), content)
 
 
+def _save_cookies(home: Path, cookies: dict[str, str]) -> bool:
+    """Write renewed cookies back into the auth file's Cookie line.
+
+    The console's session is renewed on every response and the previous value
+    stops working, so a static copy is good for one call. Keeping the renewed
+    values is what lets a single paste keep working; the price is that the
+    browser tab holding the old value is signed out. Only a `Cookie:` header is
+    rewritten - an Authorization token has nothing to renew.
+    """
+    try:
+        lines = auth_file(home).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    if not lines:
+        return False
+    name, sep, value = lines[0].partition(":")
+    if not sep or name.strip().lower() != "cookie" or not value.strip():
+        return False
+    pairs = [p.strip() for p in value.split(";") if "=" in p]
+    order = [p.split("=", 1)[0] for p in pairs]
+    jar = {p.split("=", 1)[0]: p.split("=", 1)[1] for p in pairs}
+    changed = False
+    for cookie_name, cookie_value in cookies.items():
+        # A cleared cookie (empty value) is what the gateway sends on a 401; it
+        # must not wipe a value that still works.
+        if not cookie_value:
+            continue
+        if cookie_name not in jar:
+            order.append(cookie_name)
+        if jar.get(cookie_name) != cookie_value:
+            jar[cookie_name] = cookie_value
+            changed = True
+    if not changed:
+        return False
+    merged = "; ".join(f"{key}={jar[key]}" for key in order if key in jar)
+    lines[0] = f"{name.strip()}: {merged}"
+    return fileutil.secure_write_text(auth_file(home), "\n".join(lines) + "\n")
+
+
 def _store_error(home: Path, reason: str) -> None:
     """Keep the reason a refresh produced nothing, next to the old balance."""
     data = read_json_dict(cache_file(home)) or {}
@@ -344,7 +387,9 @@ def latest_credits(
     headers = _auth_header(home)
     if headers is None or (cached is not None and now - cached.captured_at < CREDITS_TTL):
         return cached
-    payload, reason = _post_summary(endpoint(home), headers, timeout)
+    payload, reason, renewed = _post_summary(endpoint(home), headers, timeout)
+    if renewed:
+        _save_cookies(home, renewed)
     if payload is not None:
         payload_dump.dump("codebuddy-credits", payload, home)
         balance = parse_credits(payload, now)

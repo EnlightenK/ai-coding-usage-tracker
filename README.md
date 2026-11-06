@@ -354,14 +354,13 @@ URL: https://www.workbuddy.cn/billing/meter/get-user-resource-summary
 
 (`URL:` is optional; the default is the CodeBuddy host.)
 
-The console renews `session` on every call, so plantrack writes the renewed
-values back into the auth file after each fetch — otherwise the copy would be
-good for exactly one request. The cost: the browser tab holding the old value
-is signed out, and vice versa, so use one or the other (or re-copy after a
-console session). A clear (`session=`) sent with a 401 never overwrites a
-value that still works. The parser reads `data.CreditGroups` /
-`data.Packages` (`CycleTotalCapacity` / `CycleUsedCapacity`, with a fallback to
-`TotalCapacity` / `UsedCapacity`) and `SubscriptionPackageName`.
+Each successful call invalidates the session: the next request with the same
+cookie answers `401`, so one paste buys exactly one refresh. plantrack caches
+that result for ten minutes and keeps showing it with its age; when the age
+stops moving, paste a new cookie. The response is read from
+`data.Accounts[]` (the free-package listing: `PackageName`,
+`CycleCapacitySize` / `CycleCapacityUsed`, `CycleEndTime`) with the WorkBuddy
+`data.CreditGroups` / `data.Packages` shape as a fallbackand `SubscriptionPackageName`.
 
 The row then shows `plan 40% used (800/2000)` under **Credits used**, with
 `credits as of Nm ago (codebuddy)` in the Note. Only the allowance keys

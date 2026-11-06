@@ -416,3 +416,40 @@ def test_a_non_cookie_header_is_left_alone(home: Path) -> None:
     write_auth(home, "Authorization: Bearer t0k")
     assert codebuddy._save_cookies(home, {"session": "new"}) is False
     assert "Bearer t0k" in (home / ".codebuddy" / "plan-credits-auth").read_text(encoding="utf-8")
+
+
+ACCOUNTS = {
+    "code": 0,
+    "msg": "OK",
+    "data": {
+        "Accounts": [
+            {
+                "PackageName": "CodeBuddy个人版拉新权益包",
+                "PackageCode": "TCACA_code_030_BjS",
+                "CapacityUnit": "credits",
+                "CycleCapacitySize": 1500,
+                "CycleCapacityUsed": 1384,
+                "CycleCapacityRemain": 115,
+                "CycleCapacitySizePrecise": "1500",
+                "CycleCapacityUsedPrecise": "1384.91999968",
+                "CycleEndTime": "2026-11-11 12:16:0",
+            }
+        ]
+    },
+}
+
+
+def test_parse_credits_reads_the_free_package_accounts() -> None:
+    balance = codebuddy.parse_credits(ACCOUNTS)
+    assert balance is not None
+    pool = balance.pools[0]
+    assert (pool.label, pool.used, pool.total) == ("CodeBuddy个人版拉新权益包", 1384.0, 1500.0)
+    assert pool.resets_at is not None
+    assert pool.resets_at.utcoffset() == timedelta(hours=8)
+
+
+def test_request_body_matches_the_console() -> None:
+    body = codebuddy._request_body()
+    assert body["PackageCodes"]
+    assert body["SlicePeriodStartTime"].endswith("00:00:00")
+    assert body["Status"] == [0]

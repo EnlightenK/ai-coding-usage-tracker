@@ -30,7 +30,16 @@ from ..parsing import ms_to_datetime, parse_iso, positive_int, read_json_dict
 PLAN_ID = "codebuddy"
 SOURCE = "codebuddy"
 
-CREDITS_URL = "https://www.codebuddy.cn/billing/meter/get-user-resource-summary"
+CREDITS_URL = "https://www.codebuddy.cn/billing/meter/get-user-resource-free-packages"
+# Catalog codes the console asks for. Anything outside this list the account
+# does not have, so sending all of them is the same as sending none.
+_PACKAGE_CODES = (
+    "TCACA_code_008_cfWoLwvjU4",
+    "TCACA_code_007_nzdH5h4Nl0",
+    "TCACA_code_028_NtpWi0jzXs",
+    "TCACA_code_029_6wCGEWquYy",
+    "TCACA_code_030_BjSt89qTvr",
+)
 AUTH_FILENAME = "plan-credits-auth"
 # A billing round trip on every redraw would be rude; the balance moves far
 # slower than that.
@@ -107,6 +116,7 @@ class CreditPool:
     label: str
     used: float
     total: float
+    resets_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -154,6 +164,17 @@ def _auth_header(home: Path) -> dict[str, str] | None:
     return {"Authorization": f"Bearer {line}"}
 
 
+def _wallclock(value: object) -> datetime | None:
+    """A `2026-11-11 12:16:0` stamp, in the account's UTC+8 wall clock."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone(timedelta(hours=8)))
+
+
 def _amount(value: object) -> float | None:
     """A capacity, which this API serialises as a decimal string."""
     if isinstance(value, bool):
@@ -187,6 +208,29 @@ def endpoint(home: Path) -> str:
     return CREDITS_URL
 
 
+_TOTAL_FIELDS = (
+    "CycleTotalCapacity",
+    "CycleCapacitySize",
+    "CycleCapacitySizePrecise",
+    "TotalCapacity",
+)
+_USED_FIELDS = (
+    "CycleUsedCapacity",
+    "CycleCapacityUsed",
+    "CycleCapacityUsedPrecise",
+    "UsedCapacity",
+)
+
+
+def _first_amount(entry: dict, fields: tuple[str, ...]) -> float | None:
+    """The first field carrying a number - zero is a value, not a miss."""
+    for field in fields:
+        value = _amount(entry.get(field))
+        if value is not None:
+            return value
+    return None
+
+
 def _pool(label: str, entry: object) -> CreditPool | None:
     """One pool entry, if it has a positive total and a usable used count.
 
@@ -195,15 +239,19 @@ def _pool(label: str, entry: object) -> CreditPool | None:
     """
     if not isinstance(entry, dict):
         return None
-    total = _amount(entry.get("CycleTotalCapacity"))
-    used = _amount(entry.get("CycleUsedCapacity"))
-    if total is None:
-        total = _amount(entry.get("TotalCapacity"))
-    if used is None:
-        used = _amount(entry.get("UsedCapacity"))
+    # WorkBuddy: CycleTotalCapacity/CycleUsedCapacity. CodeBuddy's
+    # free-packages: CycleCapacitySize/CycleCapacityUsed, with a `Precise`
+    # decimal-string twin that survives rounding.
+    total = _first_amount(entry, _TOTAL_FIELDS)
+    used = _first_amount(entry, _USED_FIELDS)
     if total is None or used is None or total <= 0:
         return None
-    return CreditPool(label=label, used=min(used, total), total=total)
+    return CreditPool(
+        label=label,
+        used=min(used, total),
+        total=total,
+        resets_at=_wallclock(entry.get("CycleEndTime")),
+    )
 
 
 def parse_credits(payload: object, now: datetime | None = None) -> CreditBalance | None:
@@ -225,6 +273,13 @@ def parse_credits(payload: object, now: datetime | None = None) -> CreditBalance
         pool = _pool(kind if isinstance(kind, str) and kind else "plan", group)
         if pool is not None:
             pools.append(pool)
+    for account in data.get("Accounts") or []:
+        if not isinstance(account, dict):
+            continue
+        label = account.get("PackageName") or account.get("PackageCode") or "package"
+        pool = _pool(label if isinstance(label, str) and label else "package", account)
+        if pool is not None:
+            pools.append(pool)
     for package in data.get("Packages") or []:
         label = package.get("PackageName") or "package" if isinstance(package, dict) else "package"
         pool = _pool(label if isinstance(label, str) and label else "package", package)
@@ -238,6 +293,20 @@ def parse_credits(payload: object, now: datetime | None = None) -> CreditBalance
         pools=pools,
         plan_name=name if isinstance(name, str) and name else None,
     )
+
+
+def _request_body() -> dict:
+    """The console's own request body, with today's slice."""
+    today = datetime.now(tz=timezone(timedelta(hours=8))).date()
+    day = today.isoformat()
+    return {
+        "PageNumber": 1,
+        "PageSize": 200,
+        "Status": [0],
+        "SlicePeriodStartTime": f"{day} 00:00:00",
+        "SlicePeriodEndTime": f"{day} 23:59:59",
+        "PackageCodes": list(_PACKAGE_CODES),
+    }
 
 
 def _post_summary(
@@ -264,7 +333,7 @@ def _post_summary(
                 "x-client-platform": "web",
                 **headers,
             },
-            json={},
+            json=_request_body(),
             timeout=timeout,
         )
     except requests.RequestException as exc:
@@ -410,7 +479,7 @@ def quota_windows(balance: CreditBalance) -> list[QuotaWindow]:
             QuotaWindow(
                 kind=f"{CREDITS_PREFIX}{pool.label}",
                 remaining_percent=remaining_percent,
-                resets_at=None,
+                resets_at=pool.resets_at,
                 used=pool.used,
                 total=pool.total,
             )

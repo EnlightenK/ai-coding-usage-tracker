@@ -240,9 +240,9 @@ def test_balance_is_fetched_once_and_cached(home: Path, monkeypatch: pytest.Monk
     write_auth(home, "Cookie: session=abc")
     posts: list[dict] = []
 
-    def fake_post(headers: dict, timeout: float) -> object:
+    def fake_post(headers: dict, timeout: float) -> tuple[object, None]:
         posts.append(headers)
-        return SUMMARY
+        return SUMMARY, None
 
     monkeypatch.setattr(codebuddy, "_post_summary", fake_post)
     first = codebuddy.latest_credits(home)
@@ -263,12 +263,16 @@ def test_a_failed_refresh_keeps_the_last_good_balance(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_auth(home, "Cookie: session=abc")
-    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: SUMMARY)
+    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: (SUMMARY, None))
     good = codebuddy.latest_credits(home)
     assert good is not None
 
     later = good.captured_at + codebuddy.CREDITS_TTL + timedelta(minutes=1)
-    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: None)
+    monkeypatch.setattr(
+        codebuddy,
+        "_post_summary",
+        lambda headers, timeout: (None, "HTTP 401, the cookie or token is not accepted"),
+    )
     kept = codebuddy.latest_credits(home, now=later)
     assert kept is not None
     assert kept.used == good.used
@@ -279,7 +283,7 @@ def test_status_shows_the_credit_window(
 ) -> None:
     write_transcript(home, [step("a", TODAY, usage={"input_tokens": 1, "output_tokens": 1})])
     write_auth(home, "Cookie: session=abc")
-    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: SUMMARY)
+    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: (SUMMARY, None))
     monkeypatch.setenv("PLANTRACK_HOME", str(home))
 
     row = next(s for s in collect_statuses(home) if s.plan_id == "codebuddy")
@@ -289,3 +293,21 @@ def test_status_shows_the_credit_window(
     result = runner.invoke(app, ["status"])
     assert result.exit_code == 0
     assert "plan 40% used (800/2000)" in result.output
+
+
+def test_a_rejected_cookie_is_named_in_the_note(
+    home: Path, monkeypatch: pytest.MonkeyPatch, wide_console: None
+) -> None:
+    """A 401 must read as a bad cookie, not as an unexplained failure."""
+    write_transcript(home, [step("a", TODAY, usage={"input_tokens": 1, "output_tokens": 1})])
+    write_auth(home, "Cookie: session=...; other=...")
+    monkeypatch.setattr(
+        codebuddy,
+        "_post_summary",
+        lambda headers, timeout: (None, "HTTP 401, the cookie or token is not accepted"),
+    )
+    row = next(s for s in collect_statuses(home) if s.plan_id == "codebuddy")
+    assert row.quotas == []
+    assert row.note is not None
+    assert "credit fetch failed: HTTP 401" in row.note
+    assert "not accepted" in row.note

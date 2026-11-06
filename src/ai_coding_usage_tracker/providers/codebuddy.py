@@ -199,8 +199,13 @@ def parse_credits(payload: object, now: datetime | None = None) -> CreditBalance
     )
 
 
-def _post_summary(headers: dict[str, str], timeout: float) -> object | None:
-    """POST the billing summary; None for any network or JSON failure."""
+def _post_summary(headers: dict[str, str], timeout: float) -> tuple[object | None, str | None]:
+    """POST the billing summary; returns (payload, why it failed).
+
+    The reason matters to the user: a 401 means the stored cookie went stale,
+    while a timeout or an HTML error page means something else entirely, and
+    the Note column has room to say which.
+    """
     try:
         response = requests.post(
             CREDITS_URL,
@@ -208,10 +213,16 @@ def _post_summary(headers: dict[str, str], timeout: float) -> object | None:
             json={},
             timeout=timeout,
         )
-        response.raise_for_status()
-        return response.json()
-    except (requests.RequestException, ValueError):
-        return None
+    except requests.RequestException as exc:
+        return None, type(exc).__name__
+    if response.status_code == 401 or response.status_code == 403:
+        return None, f"HTTP {response.status_code}, the cookie or token is not accepted"
+    if response.status_code >= 400:
+        return None, f"HTTP {response.status_code}"
+    try:
+        return response.json(), None
+    except ValueError:
+        return None, "response was not JSON"
 
 
 def _load_cached(home: Path) -> CreditBalance | None:
@@ -237,6 +248,19 @@ def _store_cached(home: Path, balance: CreditBalance) -> None:
     fileutil.secure_write_text(cache_file(home), content)
 
 
+def _store_error(home: Path, reason: str) -> None:
+    """Keep the reason a refresh produced nothing, next to the old balance."""
+    data = read_json_dict(cache_file(home)) or {}
+    data["last_error"] = reason
+    fileutil.secure_write_text(cache_file(home), json.dumps(data))
+
+
+def last_error(home: Path) -> str | None:
+    data = read_json_dict(cache_file(home))
+    reason = data.get("last_error") if data else None
+    return reason if isinstance(reason, str) else None
+
+
 def latest_credits(
     home: Path, *, now: datetime | None = None, timeout: float = 8.0
 ) -> CreditBalance | None:
@@ -251,15 +275,16 @@ def latest_credits(
     headers = _auth_header(home)
     if headers is None or (cached is not None and now - cached.captured_at < CREDITS_TTL):
         return cached
-    payload = _post_summary(headers, timeout)
-    if payload is None:
-        return cached
-    payload_dump.dump("codebuddy-credits", payload, home)
-    balance = parse_credits(payload, now)
-    if balance is None:
-        return cached
-    _store_cached(home, balance)
-    return balance
+    payload, reason = _post_summary(headers, timeout)
+    if payload is not None:
+        payload_dump.dump("codebuddy-credits", payload, home)
+        balance = parse_credits(payload, now)
+        if balance is not None:
+            _store_cached(home, balance)
+            return balance
+        reason = "no credit allowance in the response"
+    _store_error(home, reason or "unknown failure")
+    return cached
 
 
 def quota_window(balance: CreditBalance) -> QuotaWindow:
@@ -279,4 +304,7 @@ def credits_note(home: Path, balance: CreditBalance | None) -> str | None:
         return None
     if _auth_header(home) is None:
         return f"usage only; add {AUTH_FILENAME} in ~/.codebuddy for a credit balance"
-    return "usage only; the credit fetch failed or the response was unreadable"
+    reason = last_error(home)
+    if reason is None:
+        return "usage only; no credit balance fetched yet"
+    return f"usage only; credit fetch failed: {reason}"

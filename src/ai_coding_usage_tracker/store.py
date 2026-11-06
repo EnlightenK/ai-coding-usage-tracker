@@ -225,7 +225,10 @@ def record_status(home: Path | None, statuses: list[PlanStatus], *, snapshot: bo
                 """,
                 rows,
             )
-        conn.execute("DELETE FROM status_snapshots WHERE captured_at < ?", (cutoff,))
+            # Retention only matters for rows this call could add; a watch tick
+            # writes none, and pruning on every tick is a transaction per tick
+            # bought for nothing.
+            conn.execute("DELETE FROM status_snapshots WHERE captured_at < ?", (cutoff,))
         conn.executemany(
             """
             INSERT INTO status_cache (plan_id, payload, stored_at)

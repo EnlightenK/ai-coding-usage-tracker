@@ -122,8 +122,11 @@ uv run plantrack status --watch --interval 2
 - `--watch` re-reads everything on disk once per interval, so rows backed by a
   local capture — the Qoder credit snapshots and the Claude statusline file —
   change as soon as the tool writes new numbers. Provider APIs still obey the
-  5-minute cache (the first redraw honours `--refresh`), and redraws refresh
-  the cache without adding a history row per tick. Stop with Ctrl+C.
+  5-minute cache (`PLANTRACK_CACHE_TTL`), and `--refresh` applies to the first
+  redraw only: later ticks that are cache hits neither refetch nor rewrite the
+  cache. Redraws never add history rows. Ctrl+C stops the loop and leaves the
+  last frame on screen. `--watch` cannot be combined with `--json` (exit 2),
+  and `--interval` bottoms out at 0.5 seconds.
 - Claude Code windows come from the statusline capture (see below).
 - Reset times render in `Asia/Hong_Kong` by default. Override per-run with
   `--tz`, or persistently with the `PLANTRACK_TZ` environment variable.

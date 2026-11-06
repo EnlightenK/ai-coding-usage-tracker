@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
 
 from . import paths, store
 from .discovery import DiscoveredPlan, discover_plans
@@ -13,6 +14,9 @@ from .parsing import age_text, parse_iso
 from .providers import claude, claude_limits, claude_profile, codex, minimax, qoder, zai
 
 DEFAULT_CACHE_TTL = 300.0
+# How long the main thread waits on the result queue before checking for a
+# pending Ctrl+C. Short enough that an interrupt lands within a blink.
+_JOIN_POLL = 0.1
 # Note fragments that describe the rate-limit capture. Rows cached before the
 # age moved to display time carry them - with the age frozen at write time -
 # so they are dropped when the live capture is overlaid.
@@ -63,14 +67,49 @@ def collect_statuses(
             results[index] = cached
     missing = [plan for plan, result in zip(plans, results, strict=True) if result is None]
     if missing:
-        with ThreadPoolExecutor(max_workers=min(len(missing), 8)) as pool:
-            fetched = list(pool.map(lambda plan: _safe_status_for_plan(plan, home), missing))
+        fetched = _fetch_statuses(missing, home)
         store.record_status(home, fetched, snapshot=snapshot)
         fetched_by_id = {status.plan_id: status for status in fetched}
         for index, plan in enumerate(plans):
             if results[index] is None and plan.plan_id in fetched_by_id:
                 results[index] = fetched_by_id[plan.plan_id]
     return [status for status in results if status is not None]
+
+
+def _fetch_statuses(plans: list[DiscoveredPlan], home: Path) -> list[PlanStatus]:
+    """Check plans in parallel, returning one row per plan that answered.
+
+    Daemon threads and a queue rather than a ThreadPoolExecutor. The executor
+    joins every worker when its `with` block exits, so Ctrl+C arriving while a
+    slow provider is still answering would only be delivered after that
+    provider's request timed out, and its non-daemon workers would hold the
+    process open even then. Here the main thread waits on a queue with a short
+    timeout, which is a bytecode-level loop Python can deliver the interrupt
+    to; the workers are daemons, so a half-finished check dies with the process
+    instead of being waited for.
+    """
+    finished: Queue[PlanStatus | None] = Queue()
+
+    def run(plan: DiscoveredPlan) -> None:
+        finished.put(_safe_status_for_plan(plan, home))
+
+    workers = [
+        Thread(target=run, args=(plan,), name=f"status-{plan.plan_id}", daemon=True)
+        for plan in plans
+    ]
+    for worker in workers:
+        worker.start()
+    results: list[PlanStatus] = []
+    for _ in plans:
+        while True:
+            try:
+                status = finished.get(timeout=_JOIN_POLL)
+            except Empty:
+                continue
+            if status is not None:
+                results.append(status)
+            break
+    return results
 
 
 def _overlay_claude_limits(status: PlanStatus, home: Path) -> None:
@@ -147,10 +186,10 @@ def _status_from_payload(payload: dict) -> PlanStatus | None:
 def _safe_status_for_plan(plan: DiscoveredPlan, home: Path) -> PlanStatus:
     """Fetch one plan's status, degrading an unexpected failure to a note row.
 
-    `pool.map` re-raises the first worker exception, so without this a single
+    Each plan runs in its own worker, and an exception escaping one would cost
+    that plan its row and skip the snapshot write for the rest, so a single
     plan blowing up - a provider answering in a shape nobody anticipated -
-    would take every other plan's row down with it and skip the snapshot
-    write entirely. One bad plan costs one row instead.
+    degrades to one note row instead.
     """
     try:
         return _status_for_plan(plan, home)

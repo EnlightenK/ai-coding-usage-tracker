@@ -92,3 +92,43 @@ def test_one_plan_blowing_up_costs_only_its_own_row(
 
     # ...and the run was still snapshotted, which the raised exception skipped.
     assert {row["plan_id"] for row in store.status_history(home, hours=1)} == set(statuses)
+
+
+def test_interrupt_does_not_wait_for_a_stuck_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ctrl+C must return at once, not after the slowest provider's timeout.
+
+    A ThreadPoolExecutor joins every worker while its `with` block unwinds, so
+    an interrupt arriving mid-fetch used to sit there for the whole request
+    timeout - the watch loop looked dead - and the non-daemon workers kept the
+    process alive afterwards.
+    """
+    import time
+    from _thread import interrupt_main
+    from threading import Event, Timer
+
+    from ai_coding_usage_tracker import tracker
+    from ai_coding_usage_tracker.discovery import DiscoveredPlan
+
+    blocked = Event()
+
+    def never_returns(plan: DiscoveredPlan, home: Path) -> None:
+        blocked.set()
+        Event().wait(10)  # stands in for a provider that has not answered yet
+
+    monkeypatch.setattr(tracker, "_safe_status_for_plan", never_returns)
+    plan = DiscoveredPlan(
+        plan_id="minimax-cn",
+        provider="MiniMax",
+        name="MiniMax",
+        region=None,
+        auth_kind="api-key",
+    )
+
+    Timer(0.2, interrupt_main).start()
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        tracker._fetch_statuses([plan], Path("home"))
+    assert time.monotonic() - started < 3
+    assert blocked.is_set()

@@ -283,6 +283,18 @@ def _status_table(statuses: list[PlanStatus], tz: timezone | ZoneInfo) -> Table:
     return table
 
 
+def _draw_status(
+    statuses: list[PlanStatus], tz: timezone | ZoneInfo, interval: float, error: str | None
+) -> None:
+    """Print one watch frame: the table, an optional failure line, the stamp."""
+    if statuses:
+        console.print(_status_table(statuses, tz))
+    if error is not None:
+        console.print(f"[red]{escape(error)}[/red]")
+    stamp = datetime.now(tz).strftime("%H:%M:%S")
+    console.print(f"[dim]updated {stamp} · every {interval:g}s · Ctrl+C to stop[/dim]")
+
+
 def _watch_statuses(home: Path, tz: timezone | ZoneInfo, interval: float, refresh: bool) -> None:
     """Re-draw the status table until interrupted.
 
@@ -291,23 +303,44 @@ def _watch_statuses(home: Path, tz: timezone | ZoneInfo, interval: float, refres
     updates as soon as the tool writes new numbers. Network plans still use the
     status cache, so leaving a watch open does not hammer their APIs. Ticks
     refresh that cache but record no status history.
+
+    Rich refuses the alternate-screen escape on Windows (its legacy_windows
+    flag is set there), so this clears the visible screen instead and prints
+    the last frame once more on the way out - the numbers stay readable after
+    Ctrl+C, and the frames before them stay in the scrollback.
     """
+    statuses: list[PlanStatus] = []
+    error: str | None = None
     try:
         while True:
-            statuses = collect_statuses(
-                home, max_cache_age=_cache_ttl(), refresh=refresh, snapshot=False
-            )
+            try:
+                statuses = collect_statuses(
+                    home, max_cache_age=_cache_ttl(), refresh=refresh, snapshot=False
+                )
+                error = None
+            except Exception as exc:  # A bad tick costs a redraw, not the watch.
+                # A locked database (the statusline hook is writing) or a
+                # provider bug must not end a session the user left open.
+                error = f"status check failed: {exc}"
             refresh = False
             if console.is_terminal:
                 console.clear()
-            console.print(_status_table(statuses, tz))
-            console.print(
-                f"[dim]updated {datetime.now().strftime('%H:%M:%S')} · "
-                f"every {interval:g}s · Ctrl+C to stop[/dim]"
-            )
+            _draw_status(statuses, tz, interval, error)
             sleep(interval)
     except KeyboardInterrupt:
+        if statuses:
+            console.print(_status_table(statuses, tz))
+        if error is not None:
+            console.print(f"[red]{escape(error)}[/red]")
         console.print("[dim]stopped[/dim]")
+
+
+def _silence_output() -> None:
+    """Point stdout at the null device after the reader of a pipe went away."""
+    try:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except (OSError, ValueError):
+        pass
 
 
 @app.command()
@@ -336,7 +369,12 @@ def status(
         err_console.print("--watch cannot be combined with --json")
         raise typer.Exit(2)
     if watch:
-        _watch_statuses(target_home, tz, interval, refresh)
+        try:
+            _watch_statuses(target_home, tz, interval, refresh)
+        except (BrokenPipeError, OSError):
+            # `status --watch | head` closes the pipe after one frame; without
+            # this the flush at shutdown raises a second, ignored traceback.
+            _silence_output()
         return
     statuses = collect_statuses(target_home, max_cache_age=_cache_ttl(), refresh=refresh)
     if json_output:

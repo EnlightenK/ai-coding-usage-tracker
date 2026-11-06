@@ -133,10 +133,23 @@ def test_status_accepts_env_tz(fake_env: pytest.MonkeyPatch, home: Path) -> None
     assert "UTC+09:00" in result.stdout
 
 
-def test_status_watch_cannot_combine_with_json(fake_env: pytest.MonkeyPatch) -> None:
+def test_status_watch_cannot_combine_with_json(
+    fake_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_coding_usage_tracker import cli
+
+    # If the guard regresses, fail on the first tick rather than hang: the real
+    # sleep would otherwise keep the test runner waiting forever.
+    monkeypatch.setattr(cli, "sleep", lambda seconds: pytest.fail("watch loop started"))
     result = runner.invoke(app, ["status", "--watch", "--json"])
     assert result.exit_code == 2
     assert "--watch cannot be combined with --json" in result.stderr
+
+
+def test_status_watch_rejects_interval_below_floor(fake_env: pytest.MonkeyPatch) -> None:
+    result = runner.invoke(app, ["status", "--watch", "--interval", "0.1"])
+    assert result.exit_code == 2
+    assert "0.5" in result.output + result.stderr
 
 
 def test_status_watch_redraws_and_stops_on_interrupt(
@@ -157,6 +170,23 @@ def test_status_watch_redraws_and_stops_on_interrupt(
     assert "every 2.5s" in result.output
     assert intervals == [2.5]
     assert "stopped" in result.output
+    assert "updated" in result.output
+
+
+def test_status_watch_leaves_the_last_frame_on_exit(
+    fake_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clearing the screen each tick must not hide the numbers on the way out."""
+    from ai_coding_usage_tracker import cli
+
+    def stop(seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "sleep", stop)
+    result = runner.invoke(app, ["status", "--watch"])
+    assert result.exit_code == 0
+    # One frame from the loop, one reprinted after it so the table survives.
+    assert result.output.count("MiniMax Coding Plan (CN)") == 2
 
 
 def test_status_watch_ticks_write_no_history(
@@ -172,6 +202,34 @@ def test_status_watch_ticks_write_no_history(
     assert runner.invoke(app, ["status", "--watch"]).exit_code == 0
     assert store.status_history(home, hours=1) == []
     assert store.cached_status(home, "minimax-cn", 3600) is not None
+
+
+def test_status_watch_applies_refresh_to_the_first_tick_only(
+    fake_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--refresh must not refetch every tick: the second tick is a cache hit."""
+    from ai_coding_usage_tracker import cli
+    from ai_coding_usage_tracker.providers import zai
+
+    real_fetch = zai.fetch_limits
+    fetches: list[int] = []
+
+    def counting_fetch(api_key: str, timeout: float = 15.0):
+        fetches.append(1)
+        return real_fetch(api_key, timeout)
+
+    monkeypatch.setattr(zai, "fetch_limits", counting_fetch)
+    ticks: list[float] = []
+
+    def stop_after_two(seconds: float) -> None:
+        ticks.append(seconds)
+        if len(ticks) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "sleep", stop_after_two)
+    assert runner.invoke(app, ["status", "--watch", "--refresh"]).exit_code == 0
+    assert len(ticks) == 2
+    assert len(fetches) == 1
 
 
 def _claude_subscription_cell(home: Path) -> str:

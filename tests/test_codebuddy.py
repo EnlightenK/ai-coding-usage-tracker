@@ -198,7 +198,38 @@ def test_from_scan_tracks_the_plan_without_storing_a_key(
 # --- credit balance (opt-in, via the billing endpoint) ------------------------
 
 
-SUMMARY = {"code": 0, "data": {"cycleTotal": 2000, "cycleRemain": 1200, "other": "x"}}
+SUMMARY = {
+    "code": 0,
+    "msg": "OK",
+    "data": {
+        "Packages": [
+            {
+                "PackageCode": "TCACA_code_007_abc",
+                "CycleTotalCapacity": "2775",
+                "CycleRemainCapacity": "2775",
+                "CycleUsedCapacity": "0",
+                "CycleFrozenCapacity": "0",
+                "CapacityUnit": "credits",
+                "TotalCount": 42,
+            }
+        ],
+        "TotalCredits": "3511.97000027",
+        "SubscriptionPackageName": "体验版",
+        "IsPaidUser": False,
+        "CreditGroups": [
+            {
+                "Kind": "plan_base",
+                "Name": "套餐基础积分",
+                "CycleTotalCapacity": "500",
+                "CycleRemainCapacity": "500",
+                "CycleUsedCapacity": "0",
+                "CycleFrozenCapacity": "0",
+                "CapacityUnit": "credits",
+                "TotalCount": 1,
+            }
+        ],
+    },
+}
 
 
 def write_auth(home: Path, line: str) -> None:
@@ -207,22 +238,33 @@ def write_auth(home: Path, line: str) -> None:
     path.write_text(line + "\n", encoding="utf-8")
 
 
-def test_parse_credits_reads_the_allowance_at_any_depth() -> None:
+def test_parse_credits_reads_groups_and_packages() -> None:
     balance = codebuddy.parse_credits(SUMMARY)
     assert balance is not None
-    assert (balance.used, balance.total, balance.remaining) == (800.0, 2000.0, 1200.0)
+    assert balance.plan_name == "体验版"
+    assert [(p.label, p.used, p.total) for p in balance.pools] == [
+        ("plan_base", 0.0, 500.0),
+        ("package", 0.0, 2775.0),
+    ]
 
 
-def test_parse_credits_rejects_a_payload_without_the_keys() -> None:
-    """Summing every number in the response would invent a balance; we don't."""
-    assert codebuddy.parse_credits({"data": {"price": 3, "count": 7}}) is None
+def test_parse_credits_handles_decimal_strings() -> None:
+    payload = {
+        "data": {
+            "CreditGroups": [
+                {"Kind": "plan_base", "CycleTotalCapacity": "500", "CycleUsedCapacity": "125.5"}
+            ]
+        }
+    }
+    balance = codebuddy.parse_credits(payload)
+    assert balance is not None
+    assert balance.pools[0].used == 125.5
 
 
-def test_parse_credits_derives_used_or_total_when_one_is_missing() -> None:
-    used = codebuddy.parse_credits({"data": {"cycleTotal": 100, "cycleRemain": 40}})
-    total = codebuddy.parse_credits({"data": {"cycleUsed": 10, "cycleRemain": 30}})
-    assert used is not None and used.used == 60
-    assert total is not None and total.total == 40
+def test_parse_credits_rejects_a_payload_without_pools() -> None:
+    """A total alone is not a balance: percentages need a pool to divide by."""
+    assert codebuddy.parse_credits({"data": {"TotalCredits": "3511.97"}}) is None
+    assert codebuddy.parse_credits({"msg": "OK"}) is None
 
 
 def test_auth_header_accepts_cookie_token_and_bare_cookie_line(home: Path) -> None:
@@ -242,7 +284,7 @@ def test_balance_is_fetched_once_and_cached(home: Path, monkeypatch: pytest.Monk
     write_auth(home, "Cookie: session=abc")
     posts: list[dict] = []
 
-    def fake_post(headers: dict, timeout: float) -> tuple[object, None]:
+    def fake_post(url: str, headers: dict, timeout: float) -> tuple[object, None]:
         posts.append(headers)
         return SUMMARY, None
 
@@ -265,7 +307,7 @@ def test_a_failed_refresh_keeps_the_last_good_balance(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_auth(home, "Cookie: session=abc")
-    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: (SUMMARY, None))
+    monkeypatch.setattr(codebuddy, "_post_summary", lambda url, headers, timeout: (SUMMARY, None))
     good = codebuddy.latest_credits(home)
     assert good is not None
 
@@ -273,28 +315,34 @@ def test_a_failed_refresh_keeps_the_last_good_balance(
     monkeypatch.setattr(
         codebuddy,
         "_post_summary",
-        lambda headers, timeout: (None, "HTTP 401, the cookie or token is not accepted"),
+        lambda url, headers, timeout: (None, "HTTP 401, the cookie or token is not accepted"),
     )
     kept = codebuddy.latest_credits(home, now=later)
     assert kept is not None
-    assert kept.used == good.used
+    assert [p.total for p in kept.pools] == [500.0, 2775.0]
 
 
-def test_status_shows_the_credit_window(
+def test_status_shows_every_credit_pool(
     home: Path, monkeypatch: pytest.MonkeyPatch, wide_console: None
 ) -> None:
     write_transcript(home, [step("a", TODAY, usage={"input_tokens": 1, "output_tokens": 1})])
     write_auth(home, "Cookie: session=abc")
-    monkeypatch.setattr(codebuddy, "_post_summary", lambda headers, timeout: (SUMMARY, None))
+    monkeypatch.setattr(codebuddy, "_post_summary", lambda url, headers, timeout: (SUMMARY, None))
     monkeypatch.setenv("PLANTRACK_HOME", str(home))
 
     row = next(s for s in collect_statuses(home) if s.plan_id == "codebuddy")
-    assert [(q.kind, q.used, q.total) for q in row.quotas] == [("credits:plan", 800.0, 2000.0)]
+    assert [(q.kind, q.used, q.total) for q in row.quotas] == [
+        ("credits:plan_base", 0.0, 500.0),
+        ("credits:package", 0.0, 2775.0),
+    ]
+    assert row.subscription is not None
+    assert row.subscription.plan_type == "体验版"
     assert row.note is None
 
     result = runner.invoke(app, ["status"])
     assert result.exit_code == 0
-    assert "plan 40% used (800/2000)" in result.output
+    assert "plan_base 0% used (0/500)" in result.output
+    assert "package 0% used (0/2775)" in result.output
 
 
 def test_a_rejected_cookie_is_named_in_the_note(
@@ -306,10 +354,36 @@ def test_a_rejected_cookie_is_named_in_the_note(
     monkeypatch.setattr(
         codebuddy,
         "_post_summary",
-        lambda headers, timeout: (None, "HTTP 401, the cookie or token is not accepted"),
+        lambda url, headers, timeout: (None, "HTTP 401, the cookie or token is not accepted"),
     )
     row = next(s for s in collect_statuses(home) if s.plan_id == "codebuddy")
     assert row.quotas == []
     assert row.note is not None
     assert "credit fetch failed: HTTP 401" in row.note
     assert "not accepted" in row.note
+
+
+def test_endpoint_can_be_overridden_in_the_auth_file(home: Path) -> None:
+    write_auth(home, "Cookie: session=abc")
+    assert codebuddy.endpoint(home) == codebuddy.CREDITS_URL
+    write_auth(
+        home,
+        "Cookie: session=abc\n"
+        "URL: https://www.workbuddy.cn/billing/meter/get-user-resource-summary",
+    )
+    assert codebuddy.endpoint(home).startswith("https://www.workbuddy.cn/")
+
+
+def test_pool_accepts_capacity_names_without_the_cycle_prefix() -> None:
+    payload = {
+        "data": {
+            "Packages": [{"PackageName": "free", "TotalCapacity": "100", "UsedCapacity": "25"}]
+        }
+    }
+    balance = codebuddy.parse_credits(payload)
+    assert balance is not None
+    assert (balance.pools[0].label, balance.pools[0].used, balance.pools[0].total) == (
+        "free",
+        25.0,
+        100.0,
+    )

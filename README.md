@@ -344,12 +344,25 @@ printf 'Authorization: Bearer <token>
 chmod 600 ~/.codebuddy/plan-credits-auth
 ```
 
-The console authenticates this endpoint with a bearer token, not with its
-session cookies: sending the whole `Cookie` header still gets `401
-Authorization Required` from the gateway. Copy the `Authorization` request
-header of a `billing/meter/...` call from DevTools (or a key from
-`codebuddy.ai/profile/keys`). Any single `Name: value` line is passed through
-as that header, so a differently named token header also works.
+The auth file can take a second line to pick the host, since the same summary
+is served by both consoles and an account lives on one of them:
+
+```bash
+Cookie: session=...; session_2=...
+URL: https://www.workbuddy.cn/billing/meter/get-user-resource-summary
+```
+
+(`URL:` is optional; the default is the CodeBuddy host.)
+
+Caveat worth knowing before you rely on it: the console's `session` cookie is
+short-lived and rotates on use — the gateway answers `Set-Cookie` on every
+call, and a copy goes stale as soon as the browser (or a previous fetch) makes
+the next request. A freshly copied cookie is usually good for one refresh; the
+cached balance then stays on screen with its age, and `credit fetch failed:
+HTTP 401` means it is time to copy a new one. The parser reads
+`data.CreditGroups` / `data.Packages` (`CycleTotalCapacity` and
+`CycleUsedCapacity`, with a fallback to `TotalCapacity` / `UsedCapacity`) and
+`SubscriptionPackageName`.
 
 The row then shows `plan 40% used (800/2000)` under **Credits used**, with
 `credits as of Nm ago (codebuddy)` in the Note. Only the allowance keys

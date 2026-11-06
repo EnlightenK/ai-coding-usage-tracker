@@ -304,6 +304,14 @@ def _status_for_plan(plan: DiscoveredPlan, home: Path) -> PlanStatus:
         # opted in with ~/.codebuddy/plan-credits-auth; without it the row is
         # usage-only and says so.
         balance = codebuddy.latest_credits(home)
+        subscription = None
+        if balance is not None and balance.plan_name:
+            subscription = SubscriptionInfo(
+                plan_type=balance.plan_name,
+                valid_until=None,
+                days_left=None,
+                source=f"{codebuddy.SOURCE} billing",
+            )
         return PlanStatus(
             plan_id=plan.plan_id,
             provider=plan.provider,
@@ -312,7 +320,8 @@ def _status_for_plan(plan: DiscoveredPlan, home: Path) -> PlanStatus:
             auth_kind=plan.auth_kind,
             configured=configured,
             active=None,
-            quotas=[codebuddy.quota_window(balance)] if balance else [],
+            subscription=subscription,
+            quotas=codebuddy.quota_windows(balance) if balance else [],
             note=codebuddy.credits_note(home, balance),
             quotas_captured_at=balance.captured_at if balance else None,
             quotas_source=codebuddy.SOURCE if balance else None,

@@ -7,10 +7,10 @@ report tokens the same way the Claude transcripts do.
 
 The CLI itself never reports a balance - no usage/credits/cost subcommand, no
 billing request, and neither the login state nor the transcripts hold a plan
-tier - so the credit figure is opt-in: it comes from the account's own billing
-endpoint, using a credential the user puts in `~/.codebuddy/plan-credits-auth`
-(one header line, either `Cookie: ...` or `Authorization: Bearer ...`).
-Without that file the plan is usage-only, and the Note column says so.
+tier - so the credit figure is opt-in: it comes from the WorkBuddy console's
+billing summary, using the cookie the user puts in
+`~/.codebuddy/plan-credits-auth`. Without that file the plan is usage-only,
+and the Note column says so.
 """
 
 from __future__ import annotations
@@ -35,12 +35,6 @@ AUTH_FILENAME = "plan-credits-auth"
 # A billing round trip on every redraw would be rude; the balance moves far
 # slower than that.
 CREDITS_TTL = timedelta(minutes=10)
-# Names the billing summary uses for the cycle's allowance. Only these exact
-# keys are trusted: summing every number in the payload, as the abandoned
-# shell script did, turns prices and counts into a fake balance.
-_TOTAL_KEYS = ("cycleTotal", "cycleTotalQuota", "totalQuota")
-_REMAIN_KEYS = ("cycleRemain", "cycleRemainQuota", "remainQuota")
-_USED_KEYS = ("cycleUsed", "usedQuota")
 
 # Only these records carry a model step; file-history, turn metrics and
 # session metadata do not, and parsing them would just cost time.
@@ -107,16 +101,21 @@ def _parse_transcript(file: Path, since: date | None, seen: set[str]) -> Iterato
 
 
 @dataclass(frozen=True)
-class CreditBalance:
-    """The cycle allowance behind the account's credit figure."""
+class CreditPool:
+    """One credit pool in the billing summary (a plan group or a package)."""
 
-    captured_at: datetime
+    label: str
     used: float
     total: float
 
-    @property
-    def remaining(self) -> float:
-        return max(0.0, self.total - self.used)
+
+@dataclass(frozen=True)
+class CreditBalance:
+    """The cycle allowance the WorkBuddy billing summary reports."""
+
+    captured_at: datetime
+    pools: list[CreditPool]
+    plan_name: str | None = None
 
 
 def auth_file(home: Path) -> Path:
@@ -155,55 +154,95 @@ def _auth_header(home: Path) -> dict[str, str] | None:
     return {"Authorization": f"Bearer {line}"}
 
 
-def _number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _amount(value: object) -> float | None:
+    """A capacity, which this API serialises as a decimal string."""
+    if isinstance(value, bool):
         return None
-    if value < 0:
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+    else:
         return None
-    return float(value)
+    return None if number < 0 else number
 
 
-def _find_number(payload: object, keys: tuple[str, ...]) -> float | None:
-    """The first usable number stored under one of `keys`, at any depth."""
-    if isinstance(payload, dict):
-        for key in keys:
-            found = _number(payload.get(key))
-            if found is not None:
-                return found
-        for value in payload.values():
-            found = _find_number(value, keys)
-            if found is not None:
-                return found
-    elif isinstance(payload, list):
-        for value in payload:
-            found = _find_number(value, keys)
-            if found is not None:
-                return found
-    return None
+def endpoint(home: Path) -> str:
+    """The billing URL: the default host, or a `URL: ...` line in the auth file.
+
+    CodeBuddy and WorkBuddy expose the same summary under different hosts, and
+    an account may live on either, so the choice belongs to the user.
+    """
+    try:
+        lines = auth_file(home).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return CREDITS_URL
+    for line in lines[1:]:
+        name, sep, value = line.partition(":")
+        if sep and name.strip().lower() == "url" and value.strip().startswith("https://"):
+            return value.strip()
+    return CREDITS_URL
+
+
+def _pool(label: str, entry: object) -> CreditPool | None:
+    """One pool entry, if it has a positive total and a usable used count.
+
+    `CycleTotalCapacity` is what WorkBuddy's summary calls it; the free-package
+    listing spells the same three numbers without the `Cycle` prefix.
+    """
+    if not isinstance(entry, dict):
+        return None
+    total = _amount(entry.get("CycleTotalCapacity"))
+    used = _amount(entry.get("CycleUsedCapacity"))
+    if total is None:
+        total = _amount(entry.get("TotalCapacity"))
+    if used is None:
+        used = _amount(entry.get("UsedCapacity"))
+    if total is None or used is None or total <= 0:
+        return None
+    return CreditPool(label=label, used=min(used, total), total=total)
 
 
 def parse_credits(payload: object, now: datetime | None = None) -> CreditBalance | None:
-    """Read the cycle's used/total from a billing summary response.
+    """Read the cycle's pools from a `get-user-resource-summary` response.
 
-    Only the documented allowance keys are read, at any depth (the response
-    wraps them differently by account type). A payload without them is not a
-    balance, and is reported as unreadable instead of guessed at.
+    `data.CreditGroups` holds the plan's own pools (e.g. `plan_base`) and
+    `data.Packages` the add-on packages; both carry capacities as strings. A
+    payload without a single usable pool is not a balance, and is reported as
+    unreadable instead of guessed at.
     """
-    total = _find_number(payload, _TOTAL_KEYS)
-    remaining = _find_number(payload, _REMAIN_KEYS)
-    used = _find_number(payload, _USED_KEYS)
-    if used is None and total is not None and remaining is not None:
-        used = max(0.0, total - remaining)
-    if total is None and used is not None and remaining is not None:
-        total = used + remaining
-    if total is None or used is None or total <= 0:
+    if not isinstance(payload, dict):
         return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    pools: list[CreditPool] = []
+    for group in data.get("CreditGroups") or []:
+        kind = group.get("Kind") if isinstance(group, dict) else None
+        pool = _pool(kind if isinstance(kind, str) and kind else "plan", group)
+        if pool is not None:
+            pools.append(pool)
+    for package in data.get("Packages") or []:
+        label = package.get("PackageName") or "package" if isinstance(package, dict) else "package"
+        pool = _pool(label if isinstance(label, str) and label else "package", package)
+        if pool is not None:
+            pools.append(pool)
+    if not pools:
+        return None
+    name = data.get("SubscriptionPackageName")
     return CreditBalance(
-        captured_at=now or datetime.now(tz=timezone.utc), used=min(used, total), total=total
+        captured_at=now or datetime.now(tz=timezone.utc),
+        pools=pools,
+        plan_name=name if isinstance(name, str) and name else None,
     )
 
 
-def _post_summary(headers: dict[str, str], timeout: float) -> tuple[object | None, str | None]:
+def _post_summary(
+    url: str, headers: dict[str, str], timeout: float
+) -> tuple[object | None, str | None]:
     """POST the billing summary; returns (payload, why it failed).
 
     The reason matters to the user: a 401 means the stored cookie went stale,
@@ -212,14 +251,23 @@ def _post_summary(headers: dict[str, str], timeout: float) -> tuple[object | Non
     """
     try:
         response = requests.post(
-            CREDITS_URL,
-            headers={"Accept": "application/json", "Content-Type": "application/json", **headers},
+            url,
+            headers={
+                # The console sends these, and the gateway is stricter without
+                # them: the same cookie gets 401 when they are missing.
+                "Accept": "application/json, text/plain, */*",
+                "Content-Type": "application/json",
+                "Origin": "https://www.codebuddy.cn",
+                "Referer": "https://www.codebuddy.cn/profile/billing",
+                "x-client-platform": "web",
+                **headers,
+            },
             json={},
             timeout=timeout,
         )
     except requests.RequestException as exc:
         return None, type(exc).__name__
-    if response.status_code == 401 or response.status_code == 403:
+    if response.status_code in {401, 403}:
         return None, f"HTTP {response.status_code}, the cookie or token is not accepted"
     if response.status_code >= 400:
         return None, f"HTTP {response.status_code}"
@@ -234,19 +282,36 @@ def _load_cached(home: Path) -> CreditBalance | None:
     if not data:
         return None
     captured_at = parse_iso(data.get("captured_at"))
-    used = _number(data.get("used"))
-    total = _number(data.get("total"))
-    if captured_at is None or used is None or total is None or total <= 0:
+    if captured_at is None:
         return None
-    return CreditBalance(captured_at=captured_at, used=used, total=total)
+    pools: list[CreditPool] = []
+    for entry in data.get("pools") or []:
+        if not isinstance(entry, dict):
+            continue
+        label = entry.get("label")
+        used = _amount(entry.get("used"))
+        total = _amount(entry.get("total"))
+        if isinstance(label, str) and used is not None and total is not None and total > 0:
+            pools.append(CreditPool(label=label, used=used, total=total))
+    if not pools:
+        return None
+    name = data.get("plan_name")
+    return CreditBalance(
+        captured_at=captured_at,
+        pools=pools,
+        plan_name=name if isinstance(name, str) and name else None,
+    )
 
 
 def _store_cached(home: Path, balance: CreditBalance) -> None:
     content = json.dumps(
         {
             "captured_at": balance.captured_at.isoformat(),
-            "used": balance.used,
-            "total": balance.total,
+            "plan_name": balance.plan_name,
+            "pools": [
+                {"label": pool.label, "used": pool.used, "total": pool.total}
+                for pool in balance.pools
+            ],
         }
     )
     fileutil.secure_write_text(cache_file(home), content)
@@ -279,27 +344,33 @@ def latest_credits(
     headers = _auth_header(home)
     if headers is None or (cached is not None and now - cached.captured_at < CREDITS_TTL):
         return cached
-    payload, reason = _post_summary(headers, timeout)
+    payload, reason = _post_summary(endpoint(home), headers, timeout)
     if payload is not None:
         payload_dump.dump("codebuddy-credits", payload, home)
         balance = parse_credits(payload, now)
         if balance is not None:
             _store_cached(home, balance)
             return balance
-        reason = "no credit allowance in the response"
+        reason = "no credit pools in the response"
     _store_error(home, reason or "unknown failure")
     return cached
 
 
-def quota_window(balance: CreditBalance) -> QuotaWindow:
-    remaining_percent = min(100.0, max(0.0, balance.remaining / balance.total * 100.0))
-    return QuotaWindow(
-        kind=f"{CREDITS_PREFIX}plan",
-        remaining_percent=remaining_percent,
-        resets_at=None,
-        used=balance.used,
-        total=balance.total,
-    )
+def quota_windows(balance: CreditBalance) -> list[QuotaWindow]:
+    """One credit window per pool the summary reported."""
+    windows: list[QuotaWindow] = []
+    for pool in balance.pools:
+        remaining_percent = min(100.0, max(0.0, (pool.total - pool.used) / pool.total * 100.0))
+        windows.append(
+            QuotaWindow(
+                kind=f"{CREDITS_PREFIX}{pool.label}",
+                remaining_percent=remaining_percent,
+                resets_at=None,
+                used=pool.used,
+                total=pool.total,
+            )
+        )
+    return windows
 
 
 def credits_note(home: Path, balance: CreditBalance | None) -> str | None:

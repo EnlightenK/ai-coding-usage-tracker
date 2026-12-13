@@ -40,6 +40,7 @@ def _file_entries(home: Path) -> list[ScanEntry]:
         ("Codex credentials", paths.codex_dir(home) / "auth.json"),
         ("Codex config", paths.codex_dir(home) / "config.toml"),
         ("OpenCode auth", paths.opencode_auth_file(home)),
+        ("Antigravity CLI settings", paths.antigravity_cli_dir(home) / "settings.json"),
         ("plantrack config", config.config_file(home)),
     ]
     entries: list[ScanEntry] = []
@@ -66,6 +67,11 @@ def _log_entries(home: Path) -> list[ScanEntry]:
         ("Codex archived sessions", paths.codex_dir(home) / "archived_sessions", "*.jsonl"),
         ("OpenCode messages", paths.opencode_data_dir(home) / "storage" / "message", "*.json"),
         ("OpenCode parts", paths.opencode_data_dir(home) / "storage" / "part", "*.json"),
+        (
+            "Antigravity conversations",
+            paths.antigravity_cli_dir(home) / "conversations",
+            "*.db",
+        ),
     ]
     entries: list[ScanEntry] = []
     for label, directory, pattern in stores:

@@ -33,6 +33,7 @@ PLAN_LABELS: dict[str, str] = {
     "glm-intl": "GLM Coding Plan (Z.ai Intl)",
     "claude-code": "Claude Code (Anthropic)",
     "chatgpt-codex": "ChatGPT Codex (OpenAI)",
+    "antigravity": "Antigravity (Google)",
 }
 
 PLAN_ORDER: list[str] = list(PLAN_LABELS)
@@ -43,6 +44,7 @@ PROVIDER_NAMES: dict[str, str] = {
     "glm-intl": "Z.ai",
     "claude-code": "Anthropic",
     "chatgpt-codex": "OpenAI",
+    "antigravity": "Google",
 }
 
 OPENCODE_PROVIDER_TO_PLAN: dict[str, str] = {
@@ -287,6 +289,14 @@ def discover_plans(
     codex_auth = read_json_dict(paths.codex_dir(home) / "auth.json")
     if codex_auth and codex_auth.get("auth_mode") == "chatgpt":
         codex_plan.key_sources.append("~/.codex/auth.json")
+
+    # Antigravity keeps its own Google login; the plan is trackable as long as
+    # the CLI has a home, because quota comes from the `agy usage` subcommand
+    # rather than from a file plantrack parses. A missing binary is reported by
+    # the provider as a note instead of hiding the row.
+    antigravity_plan = ensure("antigravity", "oauth")
+    if paths.antigravity_cli_dir(home).is_dir():
+        antigravity_plan.key_sources.append("~/.gemini/antigravity-cli")
 
     disabled = disabled_plans(home)
     return [

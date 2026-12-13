@@ -1,6 +1,6 @@
 [project]
 name = "ai-coding-usage-tracker"
-version = "0.7.3"
+version = "0.7.4"
 description = "Track quotas, usage and subscription state for AI coding plans (MiniMax, GLM, Claude Code, Codex, CodeBuddy, Qoder, Antigravity)."
 readme = "README.md"
 license = "MIT"

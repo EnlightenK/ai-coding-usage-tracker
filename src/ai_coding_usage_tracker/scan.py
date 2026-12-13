@@ -43,6 +43,7 @@ def _file_entries(home: Path) -> list[ScanEntry]:
         ("OpenCode auth", paths.opencode_auth_file(home)),
         ("Qoder CLI login state (Intl)", qoder.status_file(home, "qoder-intl")),
         ("Qoder CLI login state (CN)", qoder.status_file(home, "qoder-cn")),
+        ("Antigravity CLI settings", paths.antigravity_cli_dir(home) / "settings.json"),
         ("plantrack config", config.config_file(home)),
     ]
     entries: list[ScanEntry] = []
@@ -71,6 +72,11 @@ def _log_entries(home: Path) -> list[ScanEntry]:
         ("OpenCode parts", paths.opencode_data_dir(home) / "storage" / "part", "*.json"),
         ("Qoder CLI run logs (Intl)", qoder.runs_dir(home, "qoder-intl"), "qodercli.log"),
         ("Qoder CLI run logs (CN)", qoder.runs_dir(home, "qoder-cn"), "qodercli.log"),
+        (
+            "Antigravity conversations",
+            paths.antigravity_cli_dir(home) / "conversations",
+            "*.db",
+        ),
     ]
     entries: list[ScanEntry] = []
     for label, directory, pattern in stores:

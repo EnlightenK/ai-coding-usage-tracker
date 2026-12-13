@@ -2,7 +2,7 @@
 
 A CLI that tracks quotas, usage and subscription state for your AI coding plan
 subscriptions — MiniMax (CN / International), GLM Coding Plan (Z.ai), Claude Code,
-ChatGPT Codex and Qoder CLI credits (Intl / CN) — in one table.
+ChatGPT Codex, Qoder CLI credits (Intl / CN) and Google Antigravity — in one table.
 
 ```
 $ plantrack status
@@ -15,6 +15,7 @@ $ plantrack status
 | GLM Coding Plan (Z.ai Intl) | api-key | yes    | pro            | 55% used, 2h4m left (reset 2026-08-16 17:04)  | 28% used, 10h9m left (reset 2026-08-17 01:09) |                                               |
 | Claude Code (Anthropic)     | oauth   | yes    | pro            | 39% used, 1h50m left (reset 2026-08-16 16:50) | 33% used, 5h0m left (reset 2026-08-16 20:00)  | rate limits as of 3m ago (statusline capture) |
 | ChatGPT Codex (OpenAI)      | oauth   | yes    | plus 25d left  | -                                             | -                                             | Codex returned no active quota windows        |
+| Antigravity (Google)        | oauth   | yes    | active (local) | -                                             | 75% used, 5d23h left (reset 2026-12-19 12:37) |                                               |
 +-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 ```
 
@@ -31,7 +32,9 @@ Requires Python 3.13+ and [uv](https://docs.astral.sh/uv/). Tracking a
 ChatGPT Codex plan from a VPS also requires the
 [Codex CLI](https://developers.openai.com/codex/app-server). It is started as a
 local stdio child process only; this project never enables its experimental
-WebSocket listener.
+WebSocket listener. Tracking Google Antigravity reads the CLI's local
+conversation stores and runs `agy usage --json`, so `agy` must be on `PATH` (or
+`PLANTRACK_AGY_EXECUTABLE` must point at it).
 
 ```bash
 uv sync
@@ -112,8 +115,9 @@ uv run plantrack status --watch --interval 2
 ```
 
 - Quota windows (5-hour / weekly) are fetched live from the provider APIs where
-  available (MiniMax CN, GLM, and ChatGPT Codex through the local Codex App
-  Server). Other Codex window lengths are retained in JSON output safely.
+  available (MiniMax CN, GLM, ChatGPT Codex through the local Codex App Server,
+  and Antigravity through its own `agy usage --json` command). Other window
+  lengths are retained in JSON output safely.
 - Plan checks run in parallel, so one slow provider does not delay the others.
 - Results are cached in the local SQLite database for 5 minutes (override with
   `PLANTRACK_CACHE_TTL` seconds, or bypass once with `--refresh`), so repeated
@@ -143,7 +147,7 @@ uv run plantrack usage --plan chatgpt-codex --days 7
 
 Plan ids: `minimax-cn`, `minimax-intl`, `glm-intl`, `claude-code`,
 `chatgpt-codex`, `codebuddy`, `qoder-intl`, `qoder-cn` (Qoder plans report
-credits in `status` only; they have no token usage rows).
+credits in `status` only; they have no token usage rows) and `antigravity`.
 
 For an authenticated ChatGPT Codex plan, usage first comes from account-wide
 daily buckets returned by the local Codex App Server. Those buckets are a
@@ -160,6 +164,7 @@ local tool logs:
 | CodeBuddy Code | `~/.codebuddy/projects/**/*.jsonl` |
 | Codex | `~/.codex/sessions/**/*.jsonl` + `archived_sessions/` |
 | OpenCode | `~/.local/share/opencode/storage/{message,part}/` |
+| Antigravity | `~/.gemini/antigravity-cli/conversations/*.db` (SQLite) |
 
 Model names are attributed to plans (`glm-5.2` → GLM plan, `MiniMax-M3` →
 MiniMax plan), so usage routed through Claude Code with a third-party endpoint
@@ -317,6 +322,7 @@ project root, move it to `~/.local/ptk/session-key`.
 | ChatGPT Codex | `~/.codex/auth.json` (ChatGPT login) | Local Codex App Server (`account/rateLimits/read`, `account/usage/read`) with local session fallback |
 | CodeBuddy Code | `~/.codebuddy/projects/**/*.jsonl` (transcripts only) | Tokens from transcripts; credit balance only if `~/.codebuddy/plan-credits-auth` supplies a cookie/token for the billing API |
 | Qoder CLI (Intl / CN) | `~/.qoder/.qoder-app-status.json` / `~/.qoder-cn/.qoder-app-status.json` (login state only) | Last `/api/v2/quota/usage` response logged in `~/.qoder*/logs/runs/*/qodercli.log` |
+| Antigravity | `~/.gemini/antigravity-cli/` (CLI Google login) | `agy usage --json` (weekly model-group quota); token usage from the local conversation stores |
 
 ### CodeBuddy Code usage
 

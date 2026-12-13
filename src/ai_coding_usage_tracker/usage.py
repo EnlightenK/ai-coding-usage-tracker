@@ -10,7 +10,7 @@ from pathlib import Path
 from . import paths
 from .config import disabled_plans
 from .models import UsageRecord
-from .providers import claude, codebuddy, codex, opencode
+from .providers import antigravity, claude, codebuddy, codex, opencode
 
 COUNTER_FIELDS = (
     "input_tokens",
@@ -23,11 +23,12 @@ COUNTER_FIELDS = (
 
 
 def iter_all_usage(home: Path | None = None, since: date | None = None) -> Iterator[UsageRecord]:
-    """Yield raw usage records from Claude Code, CodeBuddy, Codex and OpenCode logs."""
+    """Yield raw usage records from Claude Code, CodeBuddy, Codex, OpenCode and Antigravity logs."""
     yield from claude.iter_usage(home, since)
     yield from codebuddy.iter_usage(home, since)
     yield from codex.iter_usage(home, since)
     yield from opencode.iter_usage(home, since)
+    yield from antigravity.iter_usage(home, since)
 
 
 def aggregate(records: Iterable[UsageRecord]) -> list[UsageRecord]:

@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
-from . import claude, claude_limits, codebuddy, codex, minimax, opencode, qoder, zai
+from . import (
+    antigravity,
+    claude,
+    claude_limits,
+    codebuddy,
+    codex,
+    minimax,
+    opencode,
+    qoder,
+    zai,
+)
 
 __all__ = [
+    "antigravity",
     "claude",
     "claude_limits",
     "codebuddy",

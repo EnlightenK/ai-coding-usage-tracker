@@ -37,6 +37,7 @@ PLAN_LABELS: dict[str, str] = {
     "codebuddy": "CodeBuddy Code (Tencent)",
     "qoder-intl": "Qoder CLI (Intl)",
     "qoder-cn": "Qoder CLI (CN)",
+    "antigravity": "Antigravity (Google)",
 }
 
 PLAN_ORDER: list[str] = list(PLAN_LABELS)
@@ -50,11 +51,12 @@ PROVIDER_NAMES: dict[str, str] = {
     "codebuddy": "Tencent",
     "qoder-intl": "Qoder",
     "qoder-cn": "Qoder",
+    "antigravity": "Google",
 }
 
 # Plans tracked from a tool's own login state: there is no API key to store,
 # so a manually added key is never attached to them.
-KEYLESS_PLANS: frozenset[str] = frozenset((*qoder.PLAN_IDS, codebuddy.PLAN_ID))
+KEYLESS_PLANS: frozenset[str] = frozenset((*qoder.PLAN_IDS, codebuddy.PLAN_ID, "antigravity"))
 
 OPENCODE_PROVIDER_TO_PLAN: dict[str, str] = {
     "zai-coding-plan": "glm-intl",
@@ -328,6 +330,14 @@ def discover_plans(
 
     for plan_id in qoder.PLAN_IDS:
         _find_qoder_login(home, ensure(plan_id, "oauth"))
+
+    # Antigravity keeps its own Google login; the plan is trackable as long as
+    # the CLI has a home, because quota comes from the `agy usage` subcommand
+    # rather than from a file plantrack parses. A missing binary is reported by
+    # the provider as a note instead of hiding the row.
+    antigravity_plan = ensure("antigravity", "oauth")
+    if paths.antigravity_cli_dir(home).is_dir():
+        antigravity_plan.key_sources.append("~/.gemini/antigravity-cli")
 
     disabled = disabled_plans(home)
     return [

@@ -43,6 +43,10 @@ def codebuddy_dir(home: Path) -> Path:
     return home / ".codebuddy"
 
 
+def antigravity_cli_dir(home: Path) -> Path:
+    return home / ".gemini" / "antigravity-cli"
+
+
 def opencode_config_dir(home: Path) -> Path:
     return home / ".config" / "opencode"
 

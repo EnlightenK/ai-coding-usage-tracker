@@ -12,6 +12,7 @@ from .discovery import DiscoveredPlan, discover_plans
 from .models import PlanStatus, QuotaWindow, SubscriptionInfo, has_usable_quota
 from .parsing import age_text, parse_iso
 from .providers import (
+    antigravity,
     claude,
     claude_limits,
     claude_profile,
@@ -241,6 +242,19 @@ def _status_for_plan(plan: DiscoveredPlan, home: Path) -> PlanStatus:
             configured=True,
             active=quota.active,
             subscription=quota.subscription,
+            quotas=quota.quotas,
+            note=quota.note,
+        )
+    if plan.plan_id == "antigravity":
+        quota = antigravity.fetch_quota(home)
+        return PlanStatus(
+            plan_id=plan.plan_id,
+            provider=plan.provider,
+            name=plan.name,
+            region=plan.region,
+            auth_kind=plan.auth_kind,
+            configured=configured,
+            active=quota.active,
             quotas=quota.quotas,
             note=quota.note,
         )

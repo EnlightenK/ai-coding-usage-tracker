@@ -11,6 +11,7 @@ from . import (
     minimax,
     opencode,
     qoder,
+    volcano,
     zai,
 )
 
@@ -23,5 +24,6 @@ __all__ = [
     "minimax",
     "opencode",
     "qoder",
+    "volcano",
     "zai",
 ]

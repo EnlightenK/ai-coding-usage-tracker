@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import config, paths
 from .discovery import DiscoveredPlan, discover_plans
-from .providers import qoder
+from .providers import qoder, volcano
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,7 @@ def _file_entries(home: Path) -> list[ScanEntry]:
         ("Qoder CLI login state (Intl)", qoder.status_file(home, "qoder-intl")),
         ("Qoder CLI login state (CN)", qoder.status_file(home, "qoder-cn")),
         ("Antigravity CLI settings", paths.antigravity_cli_dir(home) / "settings.json"),
+        ("Volcano Ark CLI config", volcano.config_file(home)),
         ("plantrack config", config.config_file(home)),
     ]
     entries: list[ScanEntry] = []

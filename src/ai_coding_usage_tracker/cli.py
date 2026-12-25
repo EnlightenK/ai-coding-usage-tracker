@@ -218,8 +218,8 @@ def _fmt_time_left(resets_at: datetime, tz: timezone | ZoneInfo) -> str:
     return f"{days}d{hours}h left"
 
 
-def _quota_text(status: PlanStatus, kind: str, tz: timezone | ZoneInfo) -> str:
-    for quota in status.quotas:
+def _quota_text(quotas: list[QuotaWindow], kind: str, tz: timezone | ZoneInfo) -> str:
+    for quota in quotas:
         if quota.kind == kind:
             parts = [_fmt_used(quota.remaining_percent)]
             if quota.resets_at:
@@ -250,16 +250,44 @@ def _has_credit_windows(quota_lists: list[list[QuotaWindow]]) -> bool:
     return any(is_credit_window(quota) for quotas in quota_lists for quota in quotas)
 
 
+def _has_quota_kind(quota_lists: list[list[QuotaWindow]], kind: str) -> bool:
+    return any(quota.kind == kind for quotas in quota_lists for quota in quotas)
+
+
+def _status_quota_cells(
+    quotas: list[QuotaWindow],
+    tz: timezone | ZoneInfo,
+    *,
+    show_session: bool,
+    show_monthly: bool,
+) -> list[str]:
+    """Quota cells in the same order as the status table's dynamic columns."""
+    cells = [_quota_text(quotas, "5h", tz)]
+    if show_session:
+        cells.append(_quota_text(quotas, "session", tz))
+    cells.append(_quota_text(quotas, "weekly", tz))
+    if show_monthly:
+        cells.append(_quota_text(quotas, "monthly", tz))
+    return cells
+
+
 def _status_table(statuses: list[PlanStatus], tz: timezone | ZoneInfo) -> Table:
     """Render the status rows as a table with one column per quota kind."""
+    quota_lists = [item.quotas for item in statuses]
+    show_session = _has_quota_kind(quota_lists, "session")
+    show_monthly = _has_quota_kind(quota_lists, "monthly")
+    show_credits = _has_credit_windows(quota_lists)
     table = Table(title=f"AI Coding Plans (reset times in {_tz_label(tz)})", show_lines=False)
     table.add_column("Plan", style="bold")
     table.add_column("Auth")
     table.add_column("Active")
     table.add_column("Subscription")
     table.add_column("5h used")
+    if show_session:
+        table.add_column("Session used")
     table.add_column("Weekly used")
-    show_credits = _has_credit_windows([item.quotas for item in statuses])
+    if show_monthly:
+        table.add_column("Monthly used")
     if show_credits:
         table.add_column("Credits used")
     table.add_column("Note", overflow="fold")
@@ -275,8 +303,9 @@ def _status_table(statuses: list[PlanStatus], tz: timezone | ZoneInfo) -> Table:
             item.auth_kind,
             active,
             _fmt_subscription(item),
-            _quota_text(item, "5h", tz),
-            _quota_text(item, "weekly", tz),
+            *_status_quota_cells(
+                item.quotas, tz, show_session=show_session, show_monthly=show_monthly
+            ),
             *([_credits_text(item.quotas)] if show_credits else []),
             _fmt_note(item),
         )
@@ -850,14 +879,21 @@ def history_status(
         console.print_json(json_lib.dumps(payload, default=str))
         return
     tz = _resolve_tz(os.environ.get(TZ_ENV))
+    quota_lists = [row["quotas"] for row in rows]
+    show_session = _has_quota_kind(quota_lists, "session")
+    show_monthly = _has_quota_kind(quota_lists, "monthly")
+    show_credits = _has_credit_windows(quota_lists)
     table = Table(title=f"Recorded status (last {hours}h)")
     table.add_column("Time", style="dim")
     table.add_column("Plan", style="bold")
     table.add_column("Active")
     table.add_column("Subscription")
     table.add_column("5h used")
+    if show_session:
+        table.add_column("Session used")
     table.add_column("Weekly used")
-    show_credits = _has_credit_windows([row["quotas"] for row in rows])
+    if show_monthly:
+        table.add_column("Monthly used")
     if show_credits:
         table.add_column("Credits used")
     table.add_column("Note", overflow="fold")
@@ -869,13 +905,24 @@ def history_status(
             active = "[red]no[/red]"
         else:
             active = "-"
+        quota_cells = [_fmt_used(quotas["5h"].remaining_percent) if "5h" in quotas else "-"]
+        if show_session:
+            quota_cells.append(
+                _fmt_used(quotas["session"].remaining_percent) if "session" in quotas else "-"
+            )
+        quota_cells.append(
+            _fmt_used(quotas["weekly"].remaining_percent) if "weekly" in quotas else "-"
+        )
+        if show_monthly:
+            quota_cells.append(
+                _fmt_used(quotas["monthly"].remaining_percent) if "monthly" in quotas else "-"
+            )
         table.add_row(
             _fmt_datetime(row["captured_at"], tz),
             PLAN_LABELS.get(row["plan_id"], row["plan_id"]),
             active,
             _fmt_sub_short(row["plan_type"], row["days_left"]),
-            _fmt_used(quotas["5h"].remaining_percent) if "5h" in quotas else "-",
-            _fmt_used(quotas["weekly"].remaining_percent) if "weekly" in quotas else "-",
+            *quota_cells,
             *([_credits_text(row["quotas"])] if show_credits else []),
             escape(row["note"]) if row["note"] else "",
         )

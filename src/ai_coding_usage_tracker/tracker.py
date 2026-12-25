@@ -20,6 +20,7 @@ from .providers import (
     codex,
     minimax,
     qoder,
+    volcano,
     zai,
 )
 
@@ -342,6 +343,20 @@ def _status_for_plan(plan: DiscoveredPlan, home: Path) -> PlanStatus:
         )
     if plan.plan_id in qoder.PLAN_IDS:
         return _qoder_status(plan, home, configured)
+    if plan.plan_id == volcano.PLAN_ID:
+        quota = volcano.fetch_status(home)
+        return PlanStatus(
+            plan_id=plan.plan_id,
+            provider=plan.provider,
+            name=plan.name,
+            region=plan.region,
+            auth_kind=plan.auth_kind,
+            configured=configured,
+            active=quota.active,
+            subscription=quota.subscription,
+            quotas=quota.quotas,
+            note=quota.note,
+        )
     raise ValueError(f"unknown plan: {plan.plan_id}")
 
 

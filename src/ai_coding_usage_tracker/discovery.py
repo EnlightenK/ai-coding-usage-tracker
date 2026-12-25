@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from . import paths
 from .config import disabled_plans, manual_keys
 from .parsing import read_json_dict
-from .providers import codebuddy, qoder
+from .providers import codebuddy, qoder, volcano
 
 
 @dataclass
@@ -34,6 +34,7 @@ PLAN_LABELS: dict[str, str] = {
     "glm-intl": "GLM Coding Plan (Z.ai Intl)",
     "claude-code": "Claude Code (Anthropic)",
     "chatgpt-codex": "ChatGPT Codex (OpenAI)",
+    "volcano": "Volcano Ark (Volcano Engine)",
     "codebuddy": "CodeBuddy Code (Tencent)",
     "qoder-intl": "Qoder CLI (Intl)",
     "qoder-cn": "Qoder CLI (CN)",
@@ -48,6 +49,7 @@ PROVIDER_NAMES: dict[str, str] = {
     "glm-intl": "Z.ai",
     "claude-code": "Anthropic",
     "chatgpt-codex": "OpenAI",
+    "volcano": "Volcano Engine",
     "codebuddy": "Tencent",
     "qoder-intl": "Qoder",
     "qoder-cn": "Qoder",
@@ -56,7 +58,9 @@ PROVIDER_NAMES: dict[str, str] = {
 
 # Plans tracked from a tool's own login state: there is no API key to store,
 # so a manually added key is never attached to them.
-KEYLESS_PLANS: frozenset[str] = frozenset((*qoder.PLAN_IDS, codebuddy.PLAN_ID, "antigravity"))
+KEYLESS_PLANS: frozenset[str] = frozenset(
+    (*qoder.PLAN_IDS, codebuddy.PLAN_ID, "antigravity", volcano.PLAN_ID)
+)
 
 OPENCODE_PROVIDER_TO_PLAN: dict[str, str] = {
     "zai-coding-plan": "glm-intl",
@@ -68,6 +72,9 @@ OPENCODE_PROVIDER_TO_PLAN: dict[str, str] = {
     "zai": "glm-intl",
     "minimax-cn": "minimax-cn",
     "minimax": "minimax-intl",
+    # OpenCode's Volcano Engine Ark plan providers (subscription lanes).
+    "volcengine-agent-plan": "volcano",
+    "volcengine-coding-plan": "volcano",
 }
 
 MINIMAX_DEFAULT_HOSTS: dict[str, str] = {
@@ -234,6 +241,16 @@ def _find_qoder_login(home: Path, plan: DiscoveredPlan) -> None:
         plan.key_sources.append(f"~/{folder}/logs/runs")
 
 
+def _find_volcano(home: Path, plan: DiscoveredPlan) -> None:
+    """Mark the Volcano Ark plan present when ArkCLI has a plan profile.
+
+    Only the profile type in `~/.arkcli/config.yaml` is inspected; ArkCLI's
+    credentials stay in its own files and are never read by plantrack.
+    """
+    if volcano.has_plan_profile(home):
+        plan.key_sources.append("~/.arkcli/config.yaml")
+
+
 def _find_codebuddy(home: Path, plan: DiscoveredPlan) -> None:
     """Mark CodeBuddy Code as present when its CLI has written a transcript.
 
@@ -325,6 +342,8 @@ def discover_plans(
     codex_auth = read_json_dict(paths.codex_dir(home) / "auth.json")
     if codex_auth and codex_auth.get("auth_mode") == "chatgpt":
         codex_plan.key_sources.append("~/.codex/auth.json")
+
+    _find_volcano(home, ensure(volcano.PLAN_ID, "oauth"))
 
     _find_codebuddy(home, ensure(codebuddy.PLAN_ID, "local"))
 

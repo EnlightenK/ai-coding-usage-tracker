@@ -2,7 +2,8 @@
 
 A CLI that tracks quotas, usage and subscription state for your AI coding plan
 subscriptions — MiniMax (CN / International), GLM Coding Plan (Z.ai), Claude Code,
-ChatGPT Codex, Qoder CLI credits (Intl / CN) and Google Antigravity — in one table.
+ChatGPT Codex, Volcano Engine Ark (Agent Plan / Coding Plan), CodeBuddy Code,
+Qoder CLI credits (Intl / CN) and Google Antigravity — in one table.
 
 ```
 $ plantrack status
@@ -15,6 +16,7 @@ $ plantrack status
 | GLM Coding Plan (Z.ai Intl) | api-key | yes    | pro            | 55% used, 2h4m left (reset 2026-08-16 17:04)  | 28% used, 10h9m left (reset 2026-08-17 01:09) |                                               |
 | Claude Code (Anthropic)     | oauth   | yes    | pro            | 39% used, 1h50m left (reset 2026-08-16 16:50) | 33% used, 5h0m left (reset 2026-08-16 20:00)  | rate limits as of 3m ago (statusline capture) |
 | ChatGPT Codex (OpenAI)      | oauth   | yes    | plus 25d left  | -                                             | -                                             | Codex returned no active quota windows        |
+| Volcano Ark (Volcano Engine)| oauth   | yes    | Agent Plan small 30d left | 1% used, 2h38m left (reset 2026-12-25 21:38) | 7% used, 2d16h left (reset 2026-12-28 00:00) |                                               |
 | Antigravity (Google)        | oauth   | yes    | active (local) | -                                             | 75% used, 5d23h left (reset 2026-12-19 12:37) |                                               |
 +-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 ```
@@ -34,7 +36,10 @@ ChatGPT Codex plan from a VPS also requires the
 local stdio child process only; this project never enables its experimental
 WebSocket listener. Tracking Google Antigravity reads the CLI's local
 conversation stores and runs `agy usage --json`, so `agy` must be on `PATH` (or
-`PLANTRACK_AGY_EXECUTABLE` must point at it).
+`PLANTRACK_AGY_EXECUTABLE` must point at it). Tracking a Volcano Engine Ark
+subscription shells out to the ArkCLI, so `arkcli` must be installed and logged
+in (`arkcli auth login`); set `PLANTRACK_ARKCLI_EXECUTABLE` to use a binary
+outside `PATH`.
 
 ```bash
 uv sync
@@ -116,8 +121,11 @@ uv run plantrack status --watch --interval 2
 
 - Quota windows (5-hour / weekly) are fetched live from the provider APIs where
   available (MiniMax CN, GLM, ChatGPT Codex through the local Codex App Server,
-  and Antigravity through its own `agy usage --json` command). Other window
-  lengths are retained in JSON output safely.
+  Volcano Ark through `arkcli usage plan`, and Antigravity through its own
+  `agy usage --json` command). Other window lengths are retained in JSON output
+  safely; a `Monthly used` column appears when a plan reports a monthly window
+  (Volcano Agent Plan), and `Session used` when one reports a session window
+  (Volcano Coding Plan).
 - Plan checks run in parallel, so one slow provider does not delay the others.
 - Results are cached in the local SQLite database for 5 minutes (override with
   `PLANTRACK_CACHE_TTL` seconds, or bypass once with `--refresh`), so repeated
@@ -146,8 +154,10 @@ uv run plantrack usage --plan chatgpt-codex --days 7
 ```
 
 Plan ids: `minimax-cn`, `minimax-intl`, `glm-intl`, `claude-code`,
-`chatgpt-codex`, `codebuddy`, `qoder-intl`, `qoder-cn` (Qoder plans report
-credits in `status` only; they have no token usage rows) and `antigravity`.
+`chatgpt-codex`, `volcano`, `codebuddy`, `qoder-intl`, `qoder-cn` (Qoder plans
+report credits in `status` only; they have no token usage rows) and
+`antigravity`. OpenCode usage routed through the `volcengine-agent-plan` or
+`volcengine-coding-plan` provider is attributed to `volcano`.
 
 For an authenticated ChatGPT Codex plan, usage first comes from account-wide
 daily buckets returned by the local Codex App Server. Those buckets are a
@@ -198,10 +208,11 @@ in the tool's config files and stores it in plantrack's config with the same
 re-run never overwrites one — it reports the plan as already tracked. If the
 tool config later rotates the key, refresh with `plan remove PLAN_ID` followed
 by `plan add PLAN_ID --from-scan`, or store the new key with `--api-key`. OAuth
-plans (`claude-code`, `chatgpt-codex`), CodeBuddy Code (`codebuddy`) and the
-Qoder plans (`qoder-intl`, `qoder-cn`) have no key to store, so `--from-scan` on
-them only enables the plan and confirms tracking comes from their credential,
-transcripts or login-state file; `--api-key` is refused for them. A plan whose credentials discovery cannot see exits with an
+plans (`claude-code`, `chatgpt-codex`), Volcano Ark (`volcano`), CodeBuddy Code
+(`codebuddy`) and the Qoder plans (`qoder-intl`, `qoder-cn`) have no key to
+store, so `--from-scan` on them only enables the plan and confirms tracking
+comes from their credential, transcripts or login-state file; `--api-key` is
+refused for them. A plan whose credentials discovery cannot see exits with an
 error listing what IS discoverable.
 
 ### `scan` — inspect what plantrack can see on this PC
@@ -320,6 +331,7 @@ project root, move it to `~/.local/ptk/session-key`.
 | GLM (Z.ai) | opencode `auth.json`, `~/.claude/settings-glm.json` | Live API (`/api/monitor/usage/quota/limit`) |
 | Claude Code | `~/.claude/.credentials.json` (OAuth) | Statusline capture + optional session-key refresh; subscription from `/api/oauth/profile` |
 | ChatGPT Codex | `~/.codex/auth.json` (ChatGPT login) | Local Codex App Server (`account/rateLimits/read`, `account/usage/read`) with local session fallback |
+| Volcano Ark | `~/.arkcli/config.yaml` (plan profile type only) | `arkcli usage plan --format json` (quota windows) + `arkcli plans get --format json` (status and expiry) |
 | CodeBuddy Code | `~/.codebuddy/projects/**/*.jsonl` (transcripts only) | Tokens from transcripts; credit balance only if `~/.codebuddy/plan-credits-auth` supplies a cookie/token for the billing API |
 | Qoder CLI (Intl / CN) | `~/.qoder/.qoder-app-status.json` / `~/.qoder-cn/.qoder-app-status.json` (login state only) | Last `/api/v2/quota/usage` response logged in `~/.qoder*/logs/runs/*/qodercli.log` |
 | Antigravity | `~/.gemini/antigravity-cli/` (CLI Google login) | `agy usage --json` (weekly model-group quota); token usage from the local conversation stores |
@@ -409,6 +421,38 @@ Because a run log is just a file, `status --watch` re-reads it on every redraw:
 the moment qodercli appends a quota response, the next tick shows it. On 1.1.83
 there is nothing new to find, so the row stays at its last snapshot and keeps
 saying so.
+
+### Volcano Engine Ark subscription
+
+Volcano Engine's Ark platform (火山方舟) sells two subscription families:
+**Agent Plan** (AFP quota on 5h / weekly / monthly windows) and **Coding Plan**
+(percent-only session / weekly / monthly windows). plantrack tracks whichever
+ones the account holds through the ArkCLI:
+
+```bash
+arkcli auth login          # once, if not already logged in
+uv run plantrack status    # the Volcano Ark row shows quota windows and expiry
+```
+
+Discovery looks only at the profile types in `~/.arkcli/config.yaml`
+(`agent-plan`, `coding-plan`, `agent-plan-team`, `coding-plan-team`); a
+`platform` (pay-as-you-go) profile has no subscription to track. Credentials
+stay in ArkCLI's own files and are never read by plantrack. The provider shells
+out to `arkcli` with an allowlisted environment, asking for:
+
+- `arkcli usage plan --format json` — the live quota snapshot per subscribed
+  product. Agent Plan windows carry absolute `used` / `total` AFP values and a
+  percentage; Coding Plan windows carry only a percentage. They are shown as
+  used percentages, with `used` / `total` retained in `status --json`.
+- `arkcli plans get --format json` — the subscription status and expiry date,
+  which fill the Subscription column (for example `Agent Plan small 30d left`).
+
+If several products are subscribed, the row shows the primary one (Agent Plan
+before Coding Plan) and the Note names the others. A failed `plans get` query
+never hides the quota windows; the Note explains what could not be read. The
+5-minute status cache keeps ArkCLI calls infrequent, and `status --refresh`
+forces a live check. Set `PLANTRACK_ARKCLI_EXECUTABLE` when `arkcli` is not on
+`PATH`.
 
 ### What the Subscription column means
 
@@ -571,6 +615,7 @@ src/ai_coding_usage_tracker/
     ├── claude_limits.py# Claude rate limit cache + session-key refresh
     ├── claude_profile.py # Claude account profile (plan tier, billing, status)
     ├── codex.py        # Codex JWT claims + session log parsing
+    ├── volcano.py      # Volcano Engine Ark quotas via ArkCLI
     └── opencode.py     # OpenCode storage parsing
 ```
 

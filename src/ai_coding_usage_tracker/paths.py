@@ -47,6 +47,10 @@ def antigravity_cli_dir(home: Path) -> Path:
     return home / ".gemini" / "antigravity-cli"
 
 
+def arkcli_dir(home: Path) -> Path:
+    return home / ".arkcli"
+
+
 def opencode_config_dir(home: Path) -> Path:
     return home / ".config" / "opencode"
 

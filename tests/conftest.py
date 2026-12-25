@@ -17,6 +17,7 @@ from ai_coding_usage_tracker.providers import (
     claude_profile,
     codex,
     minimax,
+    volcano,
     zai,
 )
 from ai_coding_usage_tracker.providers.codex_app_server import CodexAppServerUnavailable
@@ -69,6 +70,7 @@ PLANTRACK_ENV_VARS = (
     "PLANTRACK_CACHE_TTL",
     "PLANTRACK_TZ",
     "PLANTRACK_CODEX_EXECUTABLE",
+    "PLANTRACK_ARKCLI_EXECUTABLE",
 )
 
 
@@ -138,6 +140,7 @@ REAL_FETCH_PROFILE = claude_profile.fetch_profile
 REAL_FETCH_REMAINS = minimax.fetch_remains
 REAL_FETCH_LIMITS = zai.fetch_limits
 REAL_REFRESH_FROM_API = claude_limits.refresh_from_api
+REAL_FETCH_VOLCANO = volcano.fetch_status
 
 
 @pytest.fixture(autouse=True)
@@ -152,6 +155,18 @@ def no_real_quota_apis(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(minimax, "fetch_remains", fake_remains)
     monkeypatch.setattr(zai, "fetch_limits", fake_limits)
+
+
+@pytest.fixture(autouse=True)
+def no_real_arkcli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never shell out to the real ArkCLI from tests."""
+
+    def offline(
+        home: Path | None = None, *, timeout: float = 25.0, now: datetime | None = None
+    ) -> volcano.VolcanoStatus:
+        return volcano.VolcanoStatus(active=None, note="arkcli disabled in tests")
+
+    monkeypatch.setattr(volcano, "fetch_status", offline)
 
 
 @pytest.fixture(autouse=True)
